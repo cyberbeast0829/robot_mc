@@ -12,7 +12,11 @@
 
 from .device import Device, connect
 from .errors import EpError, NoDescriptorReply, TransportError
+from .realtime import (
+    CB_MIT_POS_MAX, CyberBeastMaster, MitRanges, ServoLoop, open_bus,
+)
 from .version import __version__
 
 __all__ = ["connect", "Device", "EpError", "NoDescriptorReply", "TransportError",
-           "__version__"]
+           "CyberBeastMaster", "ServoLoop", "MitRanges", "CB_MIT_POS_MAX",
+           "open_bus", "__version__"]

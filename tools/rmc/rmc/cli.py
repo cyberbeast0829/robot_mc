@@ -165,6 +165,25 @@ def build_parser():
     add_liveplotter("liveplotter", "实时曲线（需要 matplotlib）")
     add_liveplotter("plot", argparse.SUPPRESS).set_defaults(cmd="liveplotter")
 
+    p = add("bench", "单关节实时台架：CSP/MIT 帧 + 伺服环 + 时延统计（会动电机）")
+    p.add_argument("--enable", action="store_true",
+                   help="真的使能电机并运动（不加只做只读检查）")
+    p.add_argument("--profile", choices=("hold", "sine", "step"), default="hold")
+    p.add_argument("--amplitude", type=float, default=0.1,
+                   help="正弦/阶跃幅值 rad（默认 0.1）")
+    p.add_argument("--period", type=float, default=2.0, help="正弦/阶跃周期 s")
+    p.add_argument("--duration", type=float, default=5.0, help="运动时长 s")
+    p.add_argument("--rate", type=float, default=100.0, help="伺服环频率 Hz")
+    p.add_argument("--mode", choices=("csp", "mit"), default="csp",
+                   help="控制帧（默认 CSP：纯位置语义）")
+    p.add_argument("--kp", type=float, default=20.0, help="MIT 模式的位置增益")
+    p.add_argument("--kd", type=float, default=1.0, help="MIT 模式的速度增益")
+    p.add_argument("--input-mode", type=int, default=None,
+                   help="顺手写 config.input_mode（5=梯形规划，推荐）")
+    p.add_argument("--can-timeout", type=int, default=None,
+                   help="顺手写 config.can_timeout（毫秒；建议 300~500）")
+    p.add_argument("--save", action="store_true", help="配置写完后 action.save")
+
     add("version", "打印版本")
     return parser
 
@@ -373,6 +392,241 @@ def cmd_version():
 
 
 # --------------------------------------------------------------------------
+# bench：单关节实时台架
+# --------------------------------------------------------------------------
+
+
+def _bench_ranges(dev):
+    """把设备里的 config.* 变成 MIT 帧量程与伺服环参数。"""
+    from .realtime import CB_MIT_POS_MAX, MitRanges
+
+    def read(name, default=0.0):
+        try:
+            return float(dev.read(name))
+        except (EpError, KeyError, TypeError, ValueError):
+            return default
+
+    p_max = read("config.p_max")
+    v_max = read("config.v_max", 65.0)
+    kp_max = read("config.kp_max", 500.0)
+    kd_max = read("config.kd_max", 5.0)
+    i_max = read("config.i_max", 12.0)
+    gr = read("config.gr", 1.0) or 1.0
+    kt = read("config.kt", 1.0) or 1.0
+    tau_max = read("config.mit_tau_max") or (i_max * kt * gr)
+    return {
+        "ranges": MitRanges(pos_max=p_max if p_max > 0 else CB_MIT_POS_MAX,
+                            vel_max=v_max, kp_max=kp_max, kd_max=kd_max,
+                            tau_max=tau_max, cur_max=i_max * gr),
+        "i_max": i_max,
+        "gr": gr,
+        "p_max": p_max,
+        "v_max": v_max,
+    }
+
+
+def _bench_wait_mode(dev, want, timeout=2.0):
+    import time
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            if int(dev.read("telemetry.mode")) == want:
+                return True
+        except EpError:
+            pass
+        time.sleep(0.05)
+    return False
+
+
+def cmd_bench(args):
+    """一条总线 + 一个读线程：SDO 走 CanLink，控制帧走实时层。"""
+    import math
+    import time
+
+    from .device import Device
+    from .realtime import CyberBeastMaster, ServoLoop, open_bus
+    from .transport.can import CanLink
+
+    if _get(args, "port", None) or _get(args, "usb", False):
+        raise EpError("bench 只走 CAN；--port/--usb 是 CDC/vendor 的旧入口（scan 同规则）")
+    if not (0.0 < args.rate <= 500.0):
+        raise EpError("--rate 必须在 (0, 500] Hz 之间")
+
+    interface = _get(args, "interface", DEFAULT_CAN_INTERFACE)
+    channel = _get(args, "channel", None)
+    if not channel:
+        from .transport.can import guess_can_channel
+        channel = guess_can_channel(interface)
+    bitrate = _get(args, "bitrate", DEFAULT_CAN_BITRATE)
+    fd = bool(_get(args, "fd", False))
+    data_bitrate = _get(args, "data_bitrate", DEFAULT_CAN_DATA_BITRATE)
+    node = _get(args, "can_id", DEFAULT_CAN_NODE_ID)
+    master_id = _get(args, "master_id", DEFAULT_CAN_MASTER_ID)
+
+    bus = master = dev = None
+    loop = None
+    enabled = False
+    try:
+        bus = open_bus(interface, channel, bitrate, fd, data_bitrate,
+                       _get(args, "tty_baudrate", 115200))
+        master = CyberBeastMaster(bus, master_id=master_id).start()
+        link = CanLink(interface=interface, channel=channel, bitrate=bitrate,
+                       fd=fd, data_bitrate=data_bitrate, node_id=node,
+                       master_id=master_id,
+                       timeout=float(_get(args, "timeout", 1.0)),
+                       bus=master.bus_view)
+        dev = Device(link=link)
+
+        dev.fetch_descriptor()
+        dev.read_serial_number()
+        info = dev.info()
+        lim = _bench_ranges(dev)
+        master.set_ranges(lim["ranges"])
+        master.gear_ratio = lim["gr"]        # 心跳里的电机端 turns → 输出轴 rad
+        print("设备   : %s  node=%d  串口=%s" % (
+            dev.describe(), node, dev.serial_number_hex or "?"))
+        fw = "%s.%s.%s" % (info.get("fw_version_major", "?"),
+                           info.get("fw_version_minor", "?"),
+                           info.get("fw_version_revision", "?"))
+        print("固件   : %s" % fw)
+        print("协议   : %s" % ("CYBERBEAST",))
+        print("量程   : %s" % (lim["ranges"],))
+        print("限位   : p_max=%g rad  v_max=%g rad/s  i_max=%g A  GR=%g"
+              % (lim["p_max"], lim["v_max"], lim["i_max"], lim["gr"]))
+        print("当前   : mode=%s  pos=%.4f rad" % (
+            dev.read("telemetry.mode"), dev.read("telemetry.position")))
+
+        wrote = False
+        if args.input_mode is not None:
+            print("写 config.input_mode = %d" % args.input_mode)
+            dev.write("config.input_mode", args.input_mode, verify=True)
+            wrote = True
+        if args.can_timeout is not None:
+            print("写 config.can_timeout = %d ms" % args.can_timeout)
+            dev.write("config.can_timeout", args.can_timeout, verify=True)
+            wrote = True
+        if args.save:
+            if not wrote:
+                print("提示：没有改任何参数，--save 仍会把当前配置写一遍")
+            dev.call("action.save")
+            status = None
+            if "system.save_status" in dev.by_name:
+                status = int(dev.read("system.save_status"))
+            print("action.save 已发送（save_status=%s；1 = 成功，0 = 被拒绝/进行中）"
+                  % ("?" if status is None else status))
+
+        if not args.enable:
+            print("只读检查完成（未加 --enable，不动电机）")
+            return 0
+
+        # ---- 使能序列：清故障 → 进 MOTOR → 等 FSM 状态 ----
+        dev.call("action.clear_fault")
+        if not _bench_wait_mode(dev, 0, 2.0):
+            raise EpError("清故障后没有回到 MENU_MODE（当前 %s），"
+                          "先 `rmc get telemetry.fault` 看故障位"
+                          % dev.read("telemetry.mode"))
+        dev.call("action.motor_mode")
+        if not _bench_wait_mode(dev, 2, 2.0):
+            raise EpError("没能进入 MOTOR_MODE：常见原因是未标定"
+                          "（PRE_CALIBRATED=0）或仍有锁存故障")
+        print("已进入 MOTOR_MODE")
+        enabled = True
+
+        start_pos = float(dev.read("telemetry.position"))
+        loop = ServoLoop(
+            master, {"joint": node}, rate=args.rate, mode=args.mode,
+            gear_ratio=lim["gr"], i_max=lim["i_max"],
+            ranges=lim["ranges"], vel_limit=lim["v_max"], fd=fd)
+        loop.seed("joint", start_pos)
+        loop.set_gains(kp=args.kp, kd=args.kd)
+        loop.set_target("joint", start_pos)
+        loop.start()
+
+        t0 = time.time()
+        err_sum = 0.0
+        err_n = 0
+        print("运行 %s：幅值 %.3f rad，周期 %.1f s，%.0f s（Ctrl+C 停）"
+              % (args.profile, args.amplitude, args.period, args.duration))
+        try:
+            while time.time() - t0 < args.duration:
+                # 反馈看门狗：固件不回帧时继续盲发没有意义，而且"看起来在跑"
+                age = master.state_age(node)
+                if age is None or age > 0.5:
+                    raise EpError("反馈中断（%.1f s 没收到控制帧反馈），已停止下发"
+                                  % (age if age is not None else -1))
+                state = master.state(node) or {}
+                if state.get("err", 0) != 0:
+                    raise EpError("驱动器报错 %s，已停止下发"
+                                  % state.get("err_name"))
+                t = time.time() - t0
+                if args.profile == "sine":
+                    tgt = start_pos + args.amplitude * math.sin(
+                        2 * math.pi * t / max(args.period, 1e-3))
+                elif args.profile == "step":
+                    phase = (t % args.period) / max(args.period, 1e-3)
+                    tgt = start_pos + (args.amplitude if phase < 0.5
+                                       else -args.amplitude)
+                else:
+                    tgt = start_pos
+                loop.set_target("joint", tgt)
+                if "pos" in state:
+                    err_sum += abs(state["pos"] - tgt)
+                    err_n += 1
+                time.sleep(0.02)
+        except KeyboardInterrupt:
+            print("中断")
+        finally:
+            loop.stop()
+        stats = loop.stats()
+        state = master.state(node) or {}
+        print("伺服   : 发出 %d 帧，实测 %.1f Hz，最大间隔 %.1f ms，迟到 %d，异常 %d"
+              % (stats["sent"], stats["rate_hz"], stats["max_gap_ms"],
+                 stats["late"], stats["errors"]))
+        if stats["last_error"]:
+            print("       最后异常: %s" % stats["last_error"])
+        print("总线   : 收到 %d 帧 / 丢弃 %d / 心跳 %d"
+              % (master.frames_rx, master.frames_dropped, master.heartbeats))
+        print("反馈   : mode=%s err=%s pos=%.4f rad vel=%.3f rad/s 温度 %.0f/%.0f °C"
+              % (state.get("mode_name", "?"), state.get("err_name", "?"),
+                 state.get("pos", float("nan")), state.get("vel", float("nan")),
+                 state.get("mot_temp", float("nan")),
+                 state.get("mos_temp", float("nan"))))
+        if err_n:
+            print("跟踪   : 平均 |目标-实际| = %.4f rad（%d 次采样）"
+                  % (err_sum / err_n, err_n))
+        return 0
+    finally:
+        # 无论怎么退出：停环 → 尽力回 MENU → 验证 → 关总线。任何一步失败都只
+        # 打印，不能让后面的清理被跳过。
+        if loop is not None:
+            try:
+                loop.stop()
+            except Exception:
+                pass
+        if dev is not None and enabled:
+            try:
+                dev.call("action.idle_mode")
+                if not _bench_wait_mode(dev, 0, 1.5):
+                    print("警告: 已发 action.idle_mode，但未确认回到 MENU_MODE"
+                          "（当前 %s）" % dev.read("telemetry.mode"),
+                          file=sys.stderr)
+                else:
+                    print("已回 MENU_MODE（门极关闭）")
+            except Exception as exc:
+                print("警告: 退出时关闭门极失败：%s" % exc, file=sys.stderr)
+        if master is not None:
+            try:
+                master.stop()
+            except Exception:
+                pass
+        if bus is not None:
+            try:
+                bus.close()
+            except Exception:
+                pass
+
+
+# --------------------------------------------------------------------------
 # main
 # --------------------------------------------------------------------------
 
@@ -392,6 +646,15 @@ def main(argv=None):
         except EpError as e:
             print("错误: %s" % e, file=sys.stderr)
             return 2
+    if cmd == "bench":
+        # bench 自己开总线（实时层要独占 recv），所以不走 _open_device
+        try:
+            return cmd_bench(args)
+        except EpError as e:
+            print("错误: %s" % e, file=sys.stderr)
+            return 2
+        except KeyboardInterrupt:
+            return 0
 
     dev = None
     try:

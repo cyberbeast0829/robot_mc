@@ -55,7 +55,7 @@ FD 下仲裁域由固件固定在 1 Mbit/s（`--bitrate` 保持 1000000），`--
 
 ```bash
 $ rmc
-rmc 0.1.1 — robot_mc endpoint tool (protocol 2)
+rmc 0.2.0 — robot_mc endpoint tool (protocol 2)
 ✓ 已连接 m0 | serial=0x0123456789ABCDEF | fw=1.0.6.2 | hw=4.2.89 | slcan COM3，1000000 bit/s（Classic） | 261 endpoints | CRC 0x5A31
 m0.<TAB> 补全；输入 help() 查看用法，exit 退出。
 
@@ -110,6 +110,7 @@ m0.<TAB> 补全；输入 help() 查看用法，exit 退出。
 | `rmc backup FILE` | 把描述符里 `persist: true` 的参数导出 JSON |
 | `rmc restore FILE [--yes] [--save]` | 回写（默认 dry-run 显示 diff；`--yes` 写；`--save` 再写 flash） |
 | `rmc liveplotter NAME... [--window S] [--rate HZ]` | 实时曲线（需 `robotmc[plot]`） |
+| `rmc bench [--enable] [--profile hold\|sine\|step]` | 单关节实时台架：帧级控制 + 伺服环 + 时延统计（见下） |
 | `rmc version` / `--version` | 版本 |
 
 连接选项（可写在子命令前或后）：
@@ -145,6 +146,59 @@ with connect(interface="slcan", channel="COM3") as dev:
 - 写操作：客户端先拒绝 NaN/Inf；真实范围由固件在 `endpoint_handler()` 里限幅，
   可读端点写后自动读回，因此 `set` 能看出“被限幅/被拒绝”。
 - `command.*`（`t_ff/p_des/...`）写入即刷新固件命令租约（与 CAN 帧语义一致）。
+
+## 实时层与台架（`rmc.realtime` / `rmc bench`）
+
+SDO（`dev.read/write`）是"一问一答"，一次往返一帧，适合配置；**闭环不要用它**。
+控制帧在固件里是 40 kHz 中断直接处理的，而且每条单播指令都回一条 8 字节状态
+（位置/速度/电流/错误/模式/两路温度），所以 N 轴一拍只要 2N 帧：
+
+```python
+from rmc import CyberBeastMaster, ServoLoop, MitRanges, open_bus
+
+bus = open_bus("slcan", "COM7", 1_000_000)
+master = CyberBeastMaster(bus, master_id=0xFE).start()
+ranges = MitRanges(pos_max=12.5, vel_max=65, kp_max=500, kd_max=5, tau_max=5,
+                   cur_max=12 * 9)          # cur_max = i_max × gr
+master.set_ranges(ranges)                   # 多轴时 set_ranges(ranges, node=2)
+
+loop = ServoLoop(master, {"joint1": 1}, rate=100.0, mode="csp",
+                 i_max=12.0, ranges=ranges, vel_limit=2.0)
+# 播种要用**实测位置**：master.position() 在第一帧控制反馈回来之前是 NaN。
+# 单轴场景最省事的是先用 Device 读一次 telemetry.position（见上文 Device 示例）。
+loop.seed("joint1", 0.0)
+loop.set_target("joint1", 0.2)              # 非阻塞；线程按 100 Hz 插值下发
+loop.start()
+...
+print(master.state(1))                      # 缓存，零总线等待
+loop.stop(); master.stop()
+```
+
+- `ServoLoop` 不管主线程卡多久都继续按最后一拍目标下发（等于 keepalive），
+  所以固件的 `config.can_timeout` 不会在策略推理 200 ms 时卸力。
+- 目标之间按 `vel_limit` 线性插值；要梯形加减速就把 `config.input_mode` 设 5。
+- MIT 帧是 12 位定标（kp 分辨率 0.12 N·m/rad），纯位置场景用 CSP 更干净；
+  CSP 帧的 `amps` 是**电机端电流限幅**，0 会被固件当真（等于没力矩），
+  所以 `ServoLoop(i_max=...)` 必须给真实值。
+- 一个读线程、一条总线：控制/心跳进缓存，SDO 走 `master.bus_view` 给 `CanLink`。
+  多轴用 `master.view_for(node)`（每节点一条队列），否则两个节点的 SDO 应答会
+  互相吃掉。
+- CAN FD：`ServoLoop(..., fd=True)` 会发 12 字节 CSP 帧（固件 FD 路径只认 12 字节，
+  8 字节会被静默丢掉）；MIT 帧在 FD 下仍是 8 字节。台架对应 `rmc bench --fd`，
+  前提是驱动器 `config.can_baud > 1M` 且总线上电后按 FD 跑（`system.can_fd`）。
+
+台架一条命令（Windows + CANable COM7）：
+
+```bash
+rmc bench --channel COM7                          # 只读检查：身份/限位/当前状态
+rmc bench --channel COM7 --enable --profile sine --amplitude 0.1 --duration 10
+rmc bench --channel COM7 --enable --input-mode 5 --can-timeout 300 --save
+```
+
+`--enable` 才使能电机；退出时自动回 `MENU_MODE`（关栅）。输出里有伺服频率、
+最大帧间隔、总帧数/丢弃数/异常数、跟踪误差，可直接对照 LeRobot 30 Hz 的验收指标。
+`--save` 会把当前配置写 flash（`system.save_status=1` 表示成功；门极必须关闭）。
+运行中如果 0.5 s 收不到反馈、或驱动器上报错误，会自动停止下发而不是继续盲发。
 
 ## 排障
 
@@ -234,7 +288,7 @@ python tools/mc_ep.py --can --interface udp_multicast \
 python -m build
 python -m venv .venv-rmc
 .venv-rmc\Scripts\activate            # Linux: source .venv-rmc/bin/activate
-pip install dist/robotmc-0.1.1-py3-none-any.whl
+pip install dist/robotmc-0.2.0-py3-none-any.whl
 rmc --version
 ```
 
@@ -250,11 +304,22 @@ CANable 不给 `--channel` 时会自动按 VID:PID 找串口。
 
 ```bash
 cd tools/rmc
-python -m build               # 生成 dist/
+python -m build --no-isolation   # 生成 dist/；没有网络/构建隔离卡住时用 --no-isolation
 python -m twine check dist/*
-python -m twine upload --repository testpypi dist/*
+python -m twine upload --repository testpypi dist/*   # 可选：先发 TestPyPI
 python -m twine upload dist/*
 ```
+
+上传凭据用 API token（不要用账号密码）：在 PyPI → Account settings → API tokens
+建一个只限 `robotmc` 项目的 token，然后
+
+```bash
+set TWINE_USERNAME=__token__
+set TWINE_PASSWORD=pypi-xxxx        # Linux/macOS: export ...
+python -m twine upload dist/*
+```
+
+同版本号不能覆盖上传；改完必须把 `rmc/version.py` 加一版重新 build。
 
 协议细节见 `Core/Inc/endpoint.h`、`Core/Src/can_cyberbeast.c` 与仓库
 `docs/DEV.md` 的 “endpoint 协议 / CAN：协议选择与 CYBERBEAST” 两节。

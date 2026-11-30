@@ -1,5 +1,20 @@
 # 变更记录
 
+## 0.2.0
+
+- 新增 `rmc.realtime`：CYBERBEAST 帧级实时层（MIT/CSP/CSV/TORQUE/CURRENT 编解码、
+  心跳解析、单读线程 + SDO 分流）与 `ServoLoop`（目标插值 + keepalive，供 30 Hz
+  策略循环驱动 100 Hz 伺服）。`CyberBeastMaster.bus_view` 可直接注入 `CanLink`，
+  同一物理总线同时跑 SDO 与控制帧。
+- 新增 `rmc bench`：单关节台架，一条命令完成描述符/限幅检查、使能、
+  正弦/阶跃/保持、时延与丢帧统计（`--enable` 才会动电机）。
+- 新增 `tests/test_realtime.py`（位级对照 + 假总线时序，无需硬件/python-can）。
+- 真机加固：SDO 应答按节点分流（`master.view_for(node)`，多轴不再互吃应答）；
+  `ServoLoop.set_target/seed` 与 `CanLink` 路径拒绝 NaN/Inf 目标；SDO 队列默认
+  加大到 8192，避免整份 JSON 描述符流式下发时的溢出丢弃。
+- 全局 SDO 队列改为按需启用：多轴用 `view_for()` 时不再给每条帧多存一份，
+  `frames_dropped` 不再虚高。
+
 ## 0.1.1
 
 - 交互 shell 持续监测设备链路；断连时提示并保留 `mN` 名称，设备重新出现时自动恢复并显示连接信息。
