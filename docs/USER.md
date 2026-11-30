@@ -395,6 +395,7 @@ rmc call action.idle_mode
 | `config.input_bw` | 1/s | 10 | 只对 `input_mode=3` 有效；4 kHz 位置环上实际可用上限约 45，超了固件会自动压低增益 |
 | `config.torque_ramp_rate` | N·m/s | 1.0 | 只对 `input_mode=6` 有效：前馈转矩的斜率；0 = 不限 |
 | `config.mit_tau_max` | N·m | 5.0 | **力矩满量程**（输出轴）：MIT(`0x00/0x80`) 12 位力矩位域的定标，也是 `command.t_ff` / `TORQUE` / `CURRENT` / 旧协议 `SET_TFF` 的钳位上限；0 = 沿用 `I_MAX*KT*GR`。⚠ 这是**线上量程**，上位机必须用同一个值编解码；实际能出的力矩仍受 `I_MAX*KT*GR` 限制（4 A 时约 1.2 N·m，出厂上限 12 A 时约 3.6 N·m），超出的部分只是让电流环饱和 |
+| `config.p_max` | rad | 0 | 位置软限位（±，写入同时改 `config.p_min`）；**同时是 MIT(`0x00/0x80`) 16 位位置位域的满量程**：非 0 时按它编解码，为 0（默认 = 不限位）时固定按 **±12.5 rad**。⚠ 也是**线上量程**，上位机必须按同一规则（≤0 → 12.5）编解码，否则位置命令与反馈整体差 12.5 倍且不置错误码（看起来像"关节不动/反馈满偏"） |
 | `config.enable_vel_limit` | — | true | 关掉后 CSV/CSP 不再受 `config.v_max` 约束（`command.v_des` 的物理范围变成 ±200 rad/s） |
 | `config.enable_torque_vel_lim` | — | false | 打开后在 MIT/力矩/电流模式也按 `v_max` 限速（`i_q ≤ (v_max−v)·vel_gain`） |
 | `config.pos_error_fault` | rad | 0 | 跟随误差故障阈值，0 = 关 |
@@ -435,11 +436,12 @@ rmc call action.idle_mode
    ```
 2. **CSP 要先把 `p_des` 写成当前位置，再切模式**。先 `set command.mode 2` 的话，
    `p_des` 还是 0（或上一次的值），位置环会立刻按 `pos_gain·err` 冲过去。
-3. **`p_des` 受 `config.p_max`（默认 ±12.5 rad）钳位**，超范围不是拒绝而是**钳到边界**，
+3. **`p_des` 受 `config.p_max`（出厂默认 0 = 不限位；设成非 0 才钳位）钳位**，
+   超范围不是拒绝而是**钳到边界**，
    目标可能落在关节另一侧。**已经在限位外时**放宽：可以给一个仍在界外、但朝界内的
    目标（限位 0~10、当前 15 → 写 12 会让它先退到 12；写 16 会被压回 15），但不能命令
    比当前位置更外的点。`telemetry.position` 是绝对多圈位置（跑过之后可能远大于
-   12.5）。要么临时放大 `config.p_max`，要么 `action.zero` **+ `action.reboot`**
+   `p_max`）。要么临时放大 `config.p_max`，要么 `action.zero` **+ `action.reboot`**
    —— 零点只在重启后才生效（`M_ZERO` 在启动时重新对齐多圈计数）。
    `set config.p_max 0`（会同时把 `p_min` 置 0）等于**关掉软限位**：通信层与位置环
    都不再钳 `p_des`，只适合调试/行程未知的机构，**别留在整机上**。
@@ -524,8 +526,9 @@ rmc set command.p_des 5       # 继续往界内，正常跟踪
   会出现“追上了速度还没降下来”的过冲（1 rad 阶跃：`accel_limit 10` 过冲 49%、
   50 时 4.8%、200 时 0.1%）。**想要更快的 CSP 请先放开 `accel_limit`，不要只加
   `pos_gain`**——`pos_gain` 超过 20~25 后大阶跃反而会过冲（30 时 1 rad 6.4%、2 rad 27%）。
-- ⚠ **`command.p_des` 会被 `config.p_max` 钳位，不是拒绝**：反复跑速度测试后
-  绝对位置会漂移，一旦漂到 `p_max`（默认 ±12.5 rad）之外，CSP 的每个目标都被钳在
+- ⚠ **`command.p_des` 会被 `config.p_max` 钳位，不是拒绝**（`p_max` 出厂默认 0 =
+  不限位，调成非 0 后才会钳）：反复跑速度测试后
+  绝对位置会漂移，一旦漂到 `p_max` 之外，CSP 的每个目标都被钳在
   边界上，看起来像“位置环完全不动”。处理：放大 `config.p_max`，或 `action.zero`
   **+`action.reboot`**（零点只在重启后生效）。临时调试可以 `set config.p_max 0`
   关掉软限位（见上）。

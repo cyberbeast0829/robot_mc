@@ -174,13 +174,18 @@ static uint8_t cb_temp_u8(float c)
     return (uint8_t)v;
 }
 
+/* p_max = 0 是"关掉软限位"（见 ml_pos_cmd_range()），而 MIT 的 16 位位置字段
+ * 必须有满量程，两者不是一回事。无软限位时固定按 ±12.5 rad（stock MIT/cheetah 的
+ * P_MAX）编解码。*/
+#define CB_MIT_POS_MAX      12.5f
+
 static void cb_mit_range(cb_mit_range_t *r)
 {
     float tau = TORQUE_FS;              /* 输出端 N·m：MIT 12 位力矩位域满量程
                                          * （config.mit_tau_max，0 = I_MAX*KT*GR），
                                          * 与 legacy SET_TFF / TORQUE 同一量程 */
     float cur = I_MAX * GR;             /* 电机端 A：mit_max_torque / KT */
-    r->pos_max = (P_MAX > 0.0f) ? P_MAX : 1.0f;
+    r->pos_max = (P_MAX > 0.0f) ? P_MAX : CB_MIT_POS_MAX;
     r->vel_max = (V_MAX > 0.0f) ? V_MAX : 1.0f;
     r->kp_max  = (KP_MAX > 0.0f) ? KP_MAX : 1.0f;
     r->kd_max  = (KD_MAX > 0.0f) ? KD_MAX : 1.0f;

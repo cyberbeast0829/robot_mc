@@ -628,11 +628,13 @@ def read_ranges(bus):
         raw, _ = sdo_read(bus, ep)
         rng[key] = le_f32(raw) if raw else 0.0
     # 与固件 cb_mit_range() 用同一套兜底：限位关闭（p_max<=p_min，常见做法是把
-    # p_min/p_max 都写 0）时固件按 ±1 rad 编码，上位机也必须按同一个值编解码，
-    # 否则位置字段整体错位（看起来像"固件不接受位置命令"）
-    for key in ("p", "v", "kp", "kd"):
+    # p_min/p_max 都写 0，出厂默认就是 0）时固件的位置位域按 ±12.5 rad 编码
+    # （CB_MIT_POS_MAX）；上位机必须按同一个值编解码，否则位置字段整体差 12.5 倍。
+    for key in ("v", "kp", "kd"):
         if not (rng[key] > 0.0):
             rng[key] = 1.0
+    if not (rng["p"] > 0.0):
+        rng["p"] = 12.5
     rng["tau"] = rng["mit_tau"] if rng["mit_tau"] > 0.0 \
         else rng["i_max"] * rng["kt"] * rng["gr"]
     rng["cur"] = rng["i_max"] * rng["gr"]

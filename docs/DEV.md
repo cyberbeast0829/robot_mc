@@ -964,6 +964,8 @@ message-RAM 拷贝）。想再削只能绕开 SDK 直接读 message RAM，收益
 
 `P_MAX <= P_MIN`（实际只有 `p_max = 0`，因为 endpoint 与 `config_apply_limits()` 保证
 `P_MAX >= 0 >= P_MIN`）时区间是 ±FLT_MAX，**完全不限制**。
+⚠ 这只是"不限软限位"，不是"位域量程无限"：MIT 的位置位域在 `p_max = 0` 时固定按
+±12.5 rad 编解码（见"CYBERBEAST 协议 → 单位表"一节的量程说明）。
 
 CSP 有位置目标，钳 `p_des` 就够了；CSV 和纯力矩没有位置目标，`p_des` 钳不到它们，
 所以另外有一道**方向闸** `ml_pos_dir_gate()`（`motion_law.h`，host 可测）。它作用在
@@ -1545,7 +1547,8 @@ ISR 内，不 printf、不写 flash：
 
 ⇒ 新板/新电机的结论与旧板一致（`tune_margin ≈ 2.2`、`ω_i ≈ 18 rad/s`），
 但 `pos_gain` 的甜点从 `ω_c/20` 下移到 **`ω_c/30`**（两块板上 22.5 都会过冲）。
-⚠ 两个坑：① `config.p_max`（默认 ±12.5 rad）会把 `p_des` **钳位而不是拒绝**，
+⚠ 两个坑：① `config.p_max` 非 0 时会把 `p_des` **钳位而不是拒绝**（出厂默认 0 =
+不限位，所以只会出现在手动收紧行程之后），
 反复跑 CSV 后位置会漂到边界，之后 CSP 看起来"完全不动"（`set config.p_max 0`
 可临时关掉这个软限位，见 `motion_law.h` 的 `ml_pos_cmd_range()`）；② `accel_limit` 200
 做 0→65 rad/s 的猛冲会偶发 `FAULT_OC` 锁存（`accel_limit 100` 正常），
@@ -2448,11 +2451,18 @@ PutIndex 再往消息 RAM 拷贝，被抢占会踩掉一帧）。
 | 心跳 pos/vel | 电机端 turns（×100 / ×10000） | `angle_multiturn/(2π)` |
 | QUERY_POS_VEL | 电机端 turns | 同上 |
 
-量程沿用 `P_MAX/V_MAX/KP_MAX/KD_MAX`；**MIT 力矩满量程是独立参数
+量程沿用 `P_MAX/V_MAX/KP_MAX/KD_MAX`；其中 **`p_max = 0` 是"关掉软限位"，与"位域量程"
+是两回事**：无软限位（出厂默认）时 MIT 位置位域固定按 **±12.5 rad**（`CB_MIT_POS_MAX`，
+stock MIT/cheetah 的 `P_MAX`）编解码，主站必须按同一规则兜底。⚠ 兜底成 1.0 会让
+出厂设备的 MIT 位置量程缩到 ±57°，主站按 12.5 编解码时命令/反馈整体差 12.5 倍，
+而且不置任何错误码（台架脚本 `tools/cb_bench.py` 复刻了同一套兜底，所以自测发现不了）。
+**MIT 力矩满量程是独立参数
 `config.mit_tau_max`**（默认 5 N·m，0 = 退回老行为 `I_MAX·KT·GR`），
 响应电流满量程 `I_MAX·GR`（= `mit_max_torque / KT`）。
 `command.t_ff` / `TORQUE` / `CURRENT` / 旧协议 `SET_TFF` 用同一个上限
 （`user_config.h` 的 `TORQUE_FS` 表达式）。
+`v_max` / `kp_max` / `kd_max` 为 0 时位域按 1.0 兜底（它们不是"不限"语义，出厂值
+65 / 500 / 5 都非 0；写成 0 等于把 `kp` 位域压到 1.0 —— 主站发 `kp = 500` 只会解出 1.0）。
 ⚠ **位域量程 ≠ 可达力矩**：`I_MAX·KT·GR` 仍是电流环的物理上限（本机 KT = 0.0334 /
 GR = 9：i_max = 4 A 只有 1.2 N·m，出厂上限 12 A 是 3.6 N·m），量程内的超限命令只是让
 `i_q` 停在 `i_max`。
