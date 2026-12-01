@@ -657,6 +657,17 @@
       "default": -1
     },
     {
+      "name": "config.usb_proto",
+      "type": "int32",
+      "access": "rw",
+      "ref": "USB_PROTO",
+      "min": 0,
+      "max": 1,
+      "brief": "USB CDC 协议模式，下次上电生效：0 = native（ASCII 菜单 + 0xAA endpoint），1 = SLCAN（CANable 2.0 兼容虚拟 CAN 口，默认）。SLCAN 模式下菜单/printf 走 USART3，endpoint 走 vendor interface 或 CAN",
+      "persist": true,
+      "default": 1
+    },
+    {
       "name": "config.m_zero",
       "type": "int32",
       "access": "rw",
@@ -1527,6 +1538,34 @@
       "brief": "CAN 最后错误码"
     },
     {
+      "name": "telemetry.slcan_rx_frames",
+      "type": "uint32",
+      "access": "r",
+      "get": "slcan_rx_frames()",
+      "brief": "SLCAN 通道转发的帧数（总线 RX + 控制器自身 TX 回显）"
+    },
+    {
+      "name": "telemetry.slcan_tx_frames",
+      "type": "uint32",
+      "access": "r",
+      "get": "slcan_tx_frames()",
+      "brief": "SLCAN 主机注入/上总线的帧数"
+    },
+    {
+      "name": "telemetry.slcan_dropped",
+      "type": "uint32",
+      "access": "r",
+      "get": "slcan_dropped()",
+      "brief": "SLCAN 因缓冲满/USB 未就绪/非法帧丢弃的计数"
+    },
+    {
+      "name": "telemetry.slcan_baud_reject",
+      "type": "uint32",
+      "access": "r",
+      "get": "slcan_baud_reject()",
+      "brief": "SLCAN 'S'/'Y' 与 config.can_baud/can_prot 不匹配而被拒绝的次数"
+    },
+    {
       "name": "telemetry.encoder_ppairs",
       "type": "float",
       "access": "r",
@@ -2134,6 +2173,30 @@
       "access": "r",
       "get": "can_is_fd()",
       "brief": "当前是否以 CAN FD 运行",
+      "persist": false
+    },
+    {
+      "name": "system.usb_proto",
+      "type": "int32",
+      "access": "r",
+      "get": "usb_proto_active()",
+      "brief": "当前实际运行的 USB CDC 协议（0=native，1=SLCAN）；与 config.usb_proto 对应，但只有重启后才更新",
+      "persist": false
+    },
+    {
+      "name": "system.slcan_state",
+      "type": "int32",
+      "access": "r",
+      "get": "slcan_state()",
+      "brief": "SLCAN 通道状态：0=关闭，1=打开，2=监听（L/M1）",
+      "persist": false
+    },
+    {
+      "name": "system.slcan_host_id",
+      "type": "int32",
+      "access": "r",
+      "get": "slcan_host_id()",
+      "brief": "从 SLCAN 主机帧学到的 Source 节点号（CYBERBEAST；0 = 未知）",
       "persist": false
     },
     {

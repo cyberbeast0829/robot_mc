@@ -62,8 +62,12 @@ ACTION_TYPES = ("void", "function")
 
 # ---- USB 设备身份（开发/台架板；出货板只有 CAN）-------------------------
 
-DEFAULT_VID = 0x1209
-DEFAULT_PID = 0x4342
+DEFAULT_VID = 0x16D0
+DEFAULT_PID = 0x117E
+# 旧固件（以及现场还没升级的板子）仍然是 0x1209:0x4342；自动发现两组都探测。
+LEGACY_VID = 0x1209
+LEGACY_PID = 0x4342
+KNOWN_USB_IDS = ((DEFAULT_VID, DEFAULT_PID), (LEGACY_VID, LEGACY_PID))
 DEFAULT_USB_INTERFACE = 2
 DEFAULT_EP_OUT = 0x01   # EP1 OUT, fibre RX
 DEFAULT_EP_IN = 0x83    # EP3 IN,  fibre TX

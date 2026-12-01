@@ -67,6 +67,9 @@ typedef struct{
 	uint32_t id;
 	uint32_t id_type;
 	uint8_t  len;
+	uint8_t  is_remote;
+	uint8_t  is_fd;
+	uint8_t  is_brs;
 	uint8_t  data[CAN_MAX_FRAME_BYTES];
 } can_frame_t;
 
@@ -192,6 +195,8 @@ uint8_t can_active_prot(void);	// 0 = legacy, 1 = CYBERBEAST (what is really run
 bool can_is_fd(void);			// true when the peripheral runs CAN FD
 uint32_t can_active_baud(void);	// bit/s of the phase that carries data
 bool can_send_frame(uint32_t id, uint32_t id_type, const uint8_t *data, uint8_t len);
+bool can_send_frame_ex(uint32_t id, uint32_t id_type, bool remote, bool fd, bool brs,
+                       const uint8_t *data, uint8_t len);
 bool can_send_legacy(CANTxMessage *msg);
 bool can_rx_fetch(can_frame_t *f);	// pop one frame from FIFO0 (ISR context)
 
@@ -199,7 +204,9 @@ bool can_rx_fetch(can_frame_t *f);	// pop one frame from FIFO0 (ISR context)
 typedef struct{
 	uint8_t id;
 	void (*init)(void);			// reset protocol state (called once after the hardware is up)
-	void (*rx)(const can_frame_t *f);	// one received frame, commutation-interrupt context
+	void (*rx)(const can_frame_t *f, bool from_bridge);	// one frame, commutation-interrupt context
+	bool (*is_for_me)(const can_frame_t *f);	// would the protocol consume this frame locally?
+	bool (*is_broadcast)(const can_frame_t *f);	// broadcast that other nodes also need to see
 	void (*tick_1ms)(void);		// 1 ms cadence, commutation-interrupt context
 	void (*poll)(void);			// main loop: slow work (descriptor streaming)
 } can_protocol_t;
@@ -208,7 +215,9 @@ extern const can_protocol_t can_proto_legacy;
 extern const can_protocol_t can_proto_cyberbeast;
 
 void can_proto_init(void);		// pick the active protocol table
-void can_proto_rx(const can_frame_t *f);
+void can_proto_rx(const can_frame_t *f, bool from_bridge);
+bool can_proto_is_for_me(const can_frame_t *f);
+bool can_proto_is_broadcast(const can_frame_t *f);
 void can_proto_tick(void);		// call every commutation cycle (25 us)
 void can_proto_poll(void);		// call from the main loop
 

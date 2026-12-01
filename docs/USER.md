@@ -72,7 +72,8 @@ Python。无硬件的跨进程 CAN 模拟测试步骤见
 | 入口 | 用途 | 需要 |
 |---|---|---|
 | **CAN（CYBERBEAST SDO）** | `rmc`：**出货版本的唯一入口**，设备已经在总线上就不用再接线 | 无（`robotmc` 已带 python-can/pyserial） |
-| CDC 虚拟串口（开发板） | ASCII 菜单 + `rmc --port`（和以前一样） | 无 |
+| CDC 虚拟串口（开发板，`usb_proto=0`） | ASCII 菜单 + `rmc --port`（和以前一样） | 无 |
+| CDC（开发板，`usb_proto=1`，默认） | **CANable 2.0 兼容的 SLCAN 口**：python-can / `slcand` / `slcan_cb.py`；不能跑 `rmc --port` | pyserial（python-can 已带） |
 | vendor interface 2（开发板） | `rmc --usb`，一个 USB 包一帧，更快 | `pip install pyusb libusb-package`；Windows 用 Zadig 给 interface 2 装 WinUSB |
 
 ```bash
@@ -81,8 +82,10 @@ rmc --interface pcan get config.i_max
 rmc --interface socketcan --channel can0 tree
 
 # 开发/台架板子还可以走 USB（参数名和输出完全一样）
-rmc --port COM7 tree   # CDC 虚拟串口
-rmc --usb tree         # vendor interface（fibre）
+# 注意：USB CDC 默认是 SLCAN 模式（CANable），rmc --port 要在 native 模式下用；
+# 切换方法见下面的“CANable / SLCAN 模式”。
+rmc --port COM7 tree   # CDC 虚拟串口（config.usb_proto=0）
+rmc --usb tree         # vendor interface（fibre，两种模式都能用）
 
 # 交互 shell（odrivetool 风格，多设备 mN.<TAB> 补全；exit 退出）
 rmc --interface slcan --channel COM3
@@ -110,9 +113,11 @@ vendor USB 设备；同一台电机经多个传输连接时按 `system.serial_nu
 
 > 带 USB 的开发板：Windows 上记下 COM 号（如 `COM7`），Linux 是 `/dev/ttyACM0`，
 > `--baud` 对 CDC 无实际作用。要用 `--usb` 的话，Windows 用 Zadig → Options →
-> List All Devices → 选 `0x1209/0x4342` 的 **interface 2**（不是整个设备）→ 驱动选
-> WinUSB 或 libusb-win32（两者都验证可用）→ Replace Driver；CDC 那两个 interface
-> 保持 `usbser` 不动，COM 口照常可用。
+> List All Devices → 选 `0x16D0/0x117E` 的 **interface 2**（不是整个设备）→ 驱动选
+> WinUSB 或 libusb-win32（两者都验证可用）→ Replace Driver；CDC 保持 `usbser`
+> 不动，COM 口照常可用。VID/PID 与序列号在 1.1.0 改过，旧机器需要重新绑定一次。
+> **如果 `rmc --usb` 报“找不到 USB 设备 1209:4342”**，说明装的是 PyPI 旧版
+> `robotmc 0.2.0`；用 `pip install -e tools/rmc` 装仓库内的 0.2.1 即可。
 >
 > 同一个串口只能有一个使用者：`rmc` 运行时不要再开串口终端。原来的
 > ASCII 菜单仍然可用（115200 8N1：`m` 电机、`c` 标定、`s` 设置、`e` 编码器、
@@ -130,6 +135,53 @@ vendor USB 设备；同一台电机经多个传输连接时按 `system.serial_nu
 > `gear_test.py`、`cogging_test.py`、`torque_test.py`、`cb_bench.py`）目前只走 USB
 > （`--port`/`--usb`），需要带 USB 的开发板；出货机上用 `rmc`
 > 做同样的读写即可（`set command.*` + `monitor`）。
+
+### CANable / SLCAN 模式（开发板）
+
+1.1.0 起，USB CDC 默认是一个 **CANable 2.0 兼容的 SLCAN 口**（`config.usb_proto=1`）。
+它和原来的 ASCII 菜单/`rmc --port` **不能同时**使用；两种模式靠一个持久化参数切换，
+重启后生效。
+
+```bash
+# 用 python-can 当 CANable 用：bitrate 必须等于 config.can_baud
+python - <<'PY'
+import can
+bus = can.Bus(interface="slcan", channel="COM7", bitrate=1000000)
+# 控制器自己的心跳/应答会出现在这里；主动查询见下面的 slcan_cb.py
+for msg in bus:
+    print(msg)
+PY
+
+# 或者用仓库里的台架脚本（它自己发 S8/Y2/M0/A1/O，并查询控制器）
+python tools/slcan_cb.py --port COM7 --cyberbeast-classic
+```
+
+- **位率固定跟随固件配置**：`S` 只接受与 `config.can_baud` / `config.can_prot`
+  匹配的码；不匹配时通道打不开（`telemetry.slcan_baud_reject` 会涨）。运行期不会
+  重新初始化 FDCAN，所以不会把控制器自己的 CAN 链路改掉。**Classic 下 `Y`
+  （FD 数据速率）被忽略**：电机精灵等上位机固定发 `Y2/Y5` 也能正常打开；`C`
+  会重置本次会话的 `S/Y` 请求。
+- **语义**：发给本节点的单播帧只本地处理、不上总线；广播帧本地 + 上总线；其他节点
+  的帧照常上总线。**没有在总线上见过真主站时**，控制器 TX 只回显（通道关着就丢弃），
+  不上总线 —— 单控制器台架不会因为心跳没人 ACK 而 bus-off。用外部 CANable 在总线上
+  查过一次后，主站标记会保留；关闭外部适配器后心跳仍会发到总线，单节点没有 ACK 时
+  TEC 会继续上升（128 = error-passive，255 = bus-off）；测试时保持适配器打开，或用
+  `rmc --usb call action.reboot` 重启恢复。
+- **切回 native（菜单 + `rmc --port`）**：
+  ```bash
+  # 方法 1：vendor interface（两种模式下都可用）
+  rmc --usb set config.usb_proto 0
+  rmc --usb call action.save
+  rmc --usb call action.reboot
+  # 方法 2：CAN（需要总线上有外部 CANable/主站）
+  rmc --interface slcan --channel COM3 set config.usb_proto 0
+  rmc --interface slcan --channel COM3 call action.save
+  rmc --interface slcan --channel COM3 call action.reboot
+  ```
+  或者串口菜单（USART3 或 native 模式下的 USB CDC）：`s` 进 SETUP，输入 `u0` 回车，
+  断电重上。`system.usb_proto` 可以确认实际生效值（0=native，1=SLCAN）。
+- **OTA 不能走这个 SLCAN 口**：进 OpenBootloader 后 App 的 USB 已经消失，bootloader
+  只支持 CAN；OTA 仍要用外部 CANable 或总线上另一个节点。
 
 ### 通过 CAN 访问参数（`--can`，出货默认用法）
 

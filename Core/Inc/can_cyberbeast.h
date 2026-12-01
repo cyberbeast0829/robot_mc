@@ -11,4 +11,14 @@
 
 #include "can.h"
 
+/* 29-bit ID 的 Dest / Source 字段（SLCAN 桥接判定“回给主机”用）。
+ * 位定义在 can_cyberbeast.c 的 cb_make_id()，这里只暴露只读提取函数。 */
+uint8_t cb_id_dest(uint32_t id);
+uint8_t cb_id_source(uint32_t id);
+
+/* SLCAN 桥接用它判断总线上是否真的有一个主站：没有主站时控制器 TX 只回显，
+ * 不上总线（单节点台架不会因为心跳没人 ACK 而 bus-off）。 */
+bool cb_bus_master_seen(void);
+void cb_forget_bus_master(void);
+
 #endif /* CAN_CYBERBEAST_H */

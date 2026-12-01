@@ -126,12 +126,27 @@ static uint32_t cb_make_id(uint8_t pri, uint8_t msgtype, uint8_t dest, uint8_t s
 
 static uint8_t cb_get_msgtype(uint32_t id) { return (uint8_t)((id >> 18) & 0xFF); }
 static uint8_t cb_get_dest(uint32_t id)    { return (uint8_t)((id >> 10) & 0xFF); }
+uint8_t cb_id_dest(uint32_t id)             { return cb_get_dest(id); }
+uint8_t cb_id_source(uint32_t id)           { return (uint8_t)((id >> 2) & 0xFF); }
 static uint8_t cb_get_source(uint32_t id)  { return (uint8_t)((id >> 2) & 0xFF); }
 static uint8_t cb_get_seq(uint32_t id)     { return (uint8_t)(id & 0x3); }
 
 /* ---- 模块状态 --------------------------------------------------------- */
 
 static uint8_t  cb_master_id;       /* 从收到的帧里学到的 Source（心跳/应答目的地） */
+static uint8_t  cb_master_from_bus; /* 已在真实总线上见过带 Source 的帧：SLCAN 本地帧不再改写主站 */
+
+bool cb_bus_master_seen(void)
+{
+    return cb_master_from_bus != 0;
+}
+
+void cb_forget_bus_master(void)
+{
+    cb_master_from_bus = 0;
+    cb_master_id = 0;
+}
+
 static uint8_t  cb_life;            /* 心跳 Life 计数（3 bit） */
 static uint8_t  cb_mode;            /* MOTOR_MODE 里最近一次控制帧对应的 ModeState */
 static uint8_t  cb_ctrl_mode;       /* 心跳 Byte1 低 4 bit */
@@ -981,14 +996,35 @@ static void cb_dispatch(const can_frame_t *f)
     }
 }
 
-static void cb_rx(const can_frame_t *f)
+static bool cb_is_for_me_frame(const can_frame_t *f)
+{
+    return (f->id_type == FDCAN_EXTENDED_ID) && !f->is_remote && cb_is_for_me(f->id);
+}
+
+static bool cb_is_broadcast_frame(const can_frame_t *f)
+{
+    return (f->id_type == FDCAN_EXTENDED_ID) && cb_is_broadcast(f->id);
+}
+
+static void cb_rx(const can_frame_t *f, bool from_bridge)
 {
     if (f->id_type != FDCAN_EXTENDED_ID) { return; }
+    if (f->is_remote) { return; }
     if (!cb_is_for_me(f->id)) { return; }
 
     uint8_t mt = cb_get_msgtype(f->id);
     uint8_t src = cb_get_source(f->id);
-    if (src != 0) { cb_master_id = src; }
+    if (src != 0) {
+        /* SLCAN 本地注入的帧只有在总线上还没见过真主站时才允许改变心跳目的地，
+         * 否则主机打开 SLCAN 口会把总线主站“顶掉”。 */
+        if (!from_bridge) {
+            cb_master_from_bus = 1;
+            cb_master_id = src;
+        }
+        else if (!cb_master_from_bus) {
+            cb_master_id = src;
+        }
+    }
 
     if (cb_is_deferrable(mt)) { cb_defer_push(f); return; }
 
@@ -1052,6 +1088,7 @@ static void cb_poll(void)
 static void cb_init(void)
 {
     cb_master_id = 0;
+    cb_master_from_bus = 0;
     cb_life = 0;
     cb_mode = CB_MODE_MIT;
     cb_ctrl_mode = CB_CM_POSITION;
@@ -1072,6 +1109,8 @@ const can_protocol_t can_proto_cyberbeast = {
     .id = CAN_PROT_CYBERBEAST,
     .init = cb_init,
     .rx = cb_rx,
+    .is_for_me = cb_is_for_me_frame,
+    .is_broadcast = cb_is_broadcast_frame,
     .tick_1ms = cb_tick_1ms,
     .poll = cb_poll,
 };

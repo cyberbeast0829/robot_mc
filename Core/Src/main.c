@@ -37,6 +37,7 @@
 #include "endpoint_serial.h"
 #include "endpoint_usb.h"
 #include "prefs_defs.h"
+#include "slcan.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -80,6 +81,15 @@ uint8_t cogging_valid_flag = 0;			// config.cogging_valid：表有效（标定�
 uint8_t vel_sched_en_flag = 1;			// config.vel_sched_en：测速滞后大时自动降速度环带宽（默认开）
 uint8_t mtpa_en_flag = 0;				// config.enable_mtpa：默认关（SPM 电机没有收益）
 PreferenceWriter prefs;
+
+/* config.usb_proto 的开机锁存值。默认 SLCAN，config_apply_limits() 之后才更新；
+ * 这样启动早期的 myprintf（配置加载之前）也不会误写 USB。 */
+static uint8_t usb_proto_running = USB_PROTO_SLCAN;
+
+uint8_t usb_proto_active(void)
+{
+	return usb_proto_running;
+}
 
 /* Structs for control, etc */
 
@@ -414,7 +424,6 @@ int main(void)
   MX_ADC1_Init();
   MX_ADC2_Init();
   MX_ADC3_Init();
-  MX_USB_Init();
   /* USER CODE BEGIN 2 */
 
   /* Start the watchdog early, so a hang anywhere - including during the rest of
@@ -429,6 +438,12 @@ int main(void)
   config_apply_defaults();
   preference_writer_load(&prefs);
   config_apply_limits();
+
+  /* USB 在配置加载之后才拉高：usb_proto 从第一次枚举就生效，SLCAN 模式下
+   * 启动横幅/菜单直接走 USART3，不会污染 CANable 的 CDC 流。 */
+  usb_proto_running = (USB_PROTO == USB_PROTO_SLCAN) ? USB_PROTO_SLCAN : USB_PROTO_NATIVE;
+  slcan_init();
+  MX_USB_Init();
 
   myprintf("\r\nFirmware Version Number: %u.%u.%u%s\r\n", FW_VERSION_MAJOR, FW_VERSION_MINOR, FW_VERSION_REVISION, FW_VERSION_UNRELEASED ? "-unreleased" : "");
   if(watchdog_reset_flag){
@@ -594,6 +609,8 @@ int main(void)
 	   * CDC 上是 0xAA 帧，vendor interface 上一个 USB 包就是一帧 */
 	  endpoint_serial_poll();
 	  endpoint_usb_poll();
+	  /* SLCAN 模式下的 CDC 收/发；native 模式下直接返回 */
+	  slcan_poll();
 
       /* CAN 协议的慢活（目前是 CYBERBEAST 的 JSON 描述符流式发送）。
        * 收帧和心跳仍在 40 kHz 控制中断里 */
@@ -612,10 +629,16 @@ static uint8_t usb_rx_buffer[64];
 void usb_rx_process_packet(uint16_t bufaddr, uint32_t len, uint8_t endpoint_pair) {
   USB_CopyPMAToUserBuf(usb_rx_buffer, bufaddr, len);
   for (uint8_t i = 0; i < len; i++) {
-    /* 二进制 endpoint 帧和 ASCII 菜单共用同一条 CDC 数据流：feed() 吃掉
-     * 属于帧的字节，剩下的才是菜单输入 */
-    if (!endpoint_serial_feed(usb_rx_buffer[i])) {
-      update_fsm(&state, (char)usb_rx_buffer[i]);
+    if (usb_proto_running == USB_PROTO_SLCAN) {
+      /* SLCAN 模式下 CDC 只跑 ASCII 命令；解析在主循环，中断里只入环 */
+      slcan_usb_rx_byte(usb_rx_buffer[i]);
+    }
+    else {
+      /* 二进制 endpoint 帧和 ASCII 菜单共用同一条 CDC 数据流：feed() 吃掉
+       * 属于帧的字节，剩下的才是菜单输入 */
+      if (!endpoint_serial_feed(usb_rx_buffer[i])) {
+        update_fsm(&state, (char)usb_rx_buffer[i]);
+      }
     }
   }
   USB_Receive_DATA(endpoint_pair);
@@ -635,10 +658,24 @@ void usb_rx_process_packet(uint16_t bufaddr, uint32_t len, uint8_t endpoint_pair
 
 char printf_buf[256];
 
+static void usart3_write_raw(const uint8_t *buf, uint32_t len)
+{
+  for (uint32_t i = 0; i < len; i++) {
+    USART_SendData(USART3, buf[i]);
+    while (USART_GetFlagStatus(USART3, USART_FLAG_TXC) == RESET);
+  }
+}
+
 /* 原始字节输出：USB CDC 已配置时走 USB，否则轮询 USART3。
- * myprintf() 和 endpoint 应答共用这一条路径。只能在主循环调用。 */
+ * myprintf() 和 endpoint 应答共用这一条路径。只能在主循环调用。
+ * SLCAN 模式下 CDC 被 CANable 占用，所有 ASCII 输出（启动横幅、菜单、调试）
+ * 一律走 USART3 —— 混进 python-can 的 slcan 解析器会让它抛异常。 */
 void console_write_raw(const uint8_t *buf, uint32_t len)
 {
+  if (usb_proto_running == USB_PROTO_SLCAN) {
+    usart3_write_raw(buf, len);
+    return;
+  }
   if (bDeviceState == CONFIGURED) {
     uint8_t *send_ptr = (uint8_t *)buf;
     while (len > 0) {
@@ -659,10 +696,7 @@ void console_write_raw(const uint8_t *buf, uint32_t len)
     }
     packet_sent = false;
   } else {
-    for (uint32_t i = 0; i < len; i++) {
-      USART_SendData(USART3, buf[i]);
-      while (USART_GetFlagStatus(USART3, USART_FLAG_TXC) == RESET);
-    }
+    usart3_write_raw(buf, len);
   }
 }
 

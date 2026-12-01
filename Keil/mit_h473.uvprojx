@@ -415,6 +415,16 @@
               <FilePath>..\Core\Src\can_proto.c</FilePath>
             </File>
             <File>
+              <FileName>slcan.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\slcan.c</FilePath>
+            </File>
+            <File>
+              <FileName>slcan_codec.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\slcan_codec.c</FilePath>
+            </File>
+            <File>
               <FileName>endpoint.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\Core\Src\endpoint.c</FilePath>

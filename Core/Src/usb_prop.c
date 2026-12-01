@@ -42,6 +42,7 @@
 #include "usb_pwr.h"
 #include "usb.h"
 #include "endpoint_usb.h"
+#include "slcan.h"
 
 /* Private typedef -----------------------------------------------------------*/
 /* Private define ------------------------------------------------------------*/
@@ -201,6 +202,7 @@ void Virtual_Com_Port_Reset(void)
     /* A bus reset aborts any IN transfer in flight: drop the software state
      * that would otherwise wait forever for an EP3 IN completion interrupt */
     endpoint_usb_reset();
+    slcan_reset();
 
     /* Set this device to response on default address */
     USB_SetDeviceAddress(0);

@@ -203,6 +203,16 @@ rmc bench --channel COM7 --enable --input-mode 5 --can-timeout 300 --save
 
 ## 排障
 
+- **`rmc --usb` 报“找不到 USB 设备 1209:4342”**：装的是 PyPI 上的旧版 `robotmc
+  0.2.0`。1.1.0 固件的 VID/PID 已经是 `0x16D0:0x117E`；安装仓库内的 0.2.1：
+  `pip install -e tools/rmc`。MI_02 用 Zadig 绑定 WinUSB/libusb 后即可 `rmc --usb`。
+- **外部 SLCAN（canable2-fw）能发不能收 / 时好时坏**：确认 `config.can_baud`
+  与 `--bitrate` 一致；如果之前把适配器关掉过，控制器可能已经到 error-passive
+  （`telemetry.can_tec` ≈128）甚至 bus-off（≈248），用 `rmc --usb call
+  action.reboot` 重启后再试。测试期间尽量让适配器保持打开（它会 ACK 心跳）。
+- **电机精灵等 GUI 在集成 SLCAN（COM12）打不开、`O` 被 BEL**：它们通常固定发
+  `Y2/Y5`；1.1.0 起 Classic 下忽略 `Y`，且 `C` 会清空上一次的 `S/Y` 请求。
+  更新固件后重新打开即可。
 - **一帧都没有**：先 `rmc probe`（只监听）。检查 CANH/CANL、120 Ω 终端、
   速率是否等于 `config.can_baud`、`config.can_prot` 是否为 1（CYBERBEAST）。
 - **用错波特率之后再也连不上**：设备 TX 队列卡在一帧等 ACK，`can_tec` 会到 ~248

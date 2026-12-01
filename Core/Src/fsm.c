@@ -422,6 +422,7 @@ extern uint32_t _reboot_cookie;
 	    myprintf(" %-4s %-31s %-5s %-6s %-5i\n\r", "i", "CAN ID", "0", "127", CAN_ID);
 	    myprintf(" %-4s %-31s %-5s %-6s %-5i\n\r", "m", "CAN TX ID", "0", "127", CAN_MASTER);
 	    myprintf(" %-4s %-31s %-5s %-6s %d\n\r", "t", "CAN Timeout (ms)(0 = none)", "0", "100000", CAN_TIMEOUT);
+	    myprintf(" %-4s %-31s %-5s %-6s %d\n\r", "u", "USB Protocol (0=native,1=SLCAN)", "0", "1", USB_PROTO);
 	    myprintf(" \n\r To change a value, type 'prefix''value''ENTER'\n\r e.g. 'b1000''ENTER'\r\n ");
 	    myprintf("VALUES NOT ACTIVE UNTIL POWER CYCLE! \n\r\n\r");
  }
@@ -469,6 +470,11 @@ extern uint32_t _reboot_cookie;
 		 case 't':
 			 CAN_TIMEOUT = atoi(fsmstate->cmd_buff);
 			 myprintf("CAN_TIMEOUT set to %d\r\n", CAN_TIMEOUT);
+			 break;
+		 case 'u':
+			 USB_PROTO = (atoi(fsmstate->cmd_buff) != 0) ? USB_PROTO_SLCAN : USB_PROTO_NATIVE;
+			 myprintf("USB_PROTO set to %d (%s, power cycle to apply)\r\n", USB_PROTO,
+			          (USB_PROTO == USB_PROTO_SLCAN) ? "SLCAN" : "native");
 			 break;
 		 case 'h':
 			 TEMP_MAX = fmaxf(fminf(atof(fsmstate->cmd_buff), 150.0f), 0.0f);

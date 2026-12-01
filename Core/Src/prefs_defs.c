@@ -113,6 +113,7 @@ const prefs_entry_t prefs_entries[] = {
 	{284, PREFS_T_F32, 4, (void *)&(DITHER_V_MAX)},
 	{287, PREFS_T_BOOL, 1, (void *)&(MTPA_EN)},
 	{288, PREFS_T_F32, 4, (void *)&(MTPA_ID_FRAC)},
+	{292, PREFS_T_I32, 4, (void *)&(USB_PROTO)},
 };
 const unsigned prefs_entry_count = sizeof(prefs_entries) / sizeof(prefs_entries[0]);
 
@@ -220,6 +221,7 @@ void config_apply_defaults(void){
 	DITHER_V_MAX = 0.5f;
 	MTPA_EN = 0;
 	MTPA_ID_FRAC = 0.9f;
+	USB_PROTO = 1;
 }
 
 void config_apply_limits(void){
@@ -442,4 +444,6 @@ void config_apply_limits(void){
 	if(!isfinite(MTPA_ID_FRAC)){MTPA_ID_FRAC = 0.9f;}
 	if(MTPA_ID_FRAC < 0.0f){MTPA_ID_FRAC = 0.0f;}
 	if(MTPA_ID_FRAC > 0.95f){MTPA_ID_FRAC = 0.95f;}
+	if(USB_PROTO < 0){USB_PROTO = 0;}
+	if(USB_PROTO > 1){USB_PROTO = 1;}
 }

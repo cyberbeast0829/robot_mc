@@ -68,6 +68,7 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.can_baud` | 121 | int32 | rw | bit/s | 50000 .. 5000000 | 1000000 | 是 | CAN 波特率：≤1M 为 Classic CAN（该速率），>1M 为 CAN FD（仲裁域固定 1M，数据域=本值）；下次上电生效 |
 | `config.can_hb_ms` | 122 | int32 | rw | ms | 0 .. 10000 | 100 | 是 | CYBERBEAST 心跳周期（0 = 关闭） |
 | `config.can_tdc` | 162 | int32 | rw | tq | -1 .. 31 | -1 | 是 | CAN FD 发送延迟补偿偏移（数据域 tq）：-1 = 自动（= 数据域 tseg1，默认），0 = 关闭，>0 = 手动；5M 必须开，下次上电生效 |
+| `config.usb_proto` | 292 | int32 | rw |  | 0 .. 1 | 1 | 是 | USB CDC 协议模式，下次上电生效：0 = native（ASCII 菜单 + 0xAA endpoint），1 = SLCAN（CANable 2.0 兼容虚拟 CAN 口，默认）。SLCAN 模式下菜单/printf 走 USART3，endpoint 走 vendor interface 或 CAN |
 | `config.m_zero` | 26 | int32 | rw |  | — | 0 | 是 | 机械零位编码器计数（门极关闭时才允许写）。会同时平移双编参考（ps_set_m_zero），所以断电再上电的位置仍然连续 |
 | `config.e_zero` | 27 | int32 | rw |  | — | 0 | 是 | 电角度零点编码器计数（门极关闭时才允许写） |
 | `config.vbus_ov_trip` | 163 | float | rw | V | 10.0 .. 100.0 | 67.0 | 是 | 母线过压硬故障阈值；超过即锁存 FAULT_OV 并关闭门极（原编译期常量 V_BUS_FAULT） |
@@ -170,6 +171,10 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `telemetry.can_tec` | 63 | uint8 | r |  | — | — | 否 | CAN 发送错误计数 |
 | `telemetry.can_rec` | 64 | uint8 | r |  | — | — | 否 | CAN 接收错误计数 |
 | `telemetry.can_lec` | 65 | uint8 | r |  | — | — | 否 | CAN 最后错误码 |
+| `telemetry.slcan_rx_frames` | 293 | uint32 | r |  | — | — | 否 | SLCAN 通道转发的帧数（总线 RX + 控制器自身 TX 回显） |
+| `telemetry.slcan_tx_frames` | 294 | uint32 | r |  | — | — | 否 | SLCAN 主机注入/上总线的帧数 |
+| `telemetry.slcan_dropped` | 295 | uint32 | r |  | — | — | 否 | SLCAN 因缓冲满/USB 未就绪/非法帧丢弃的计数 |
+| `telemetry.slcan_baud_reject` | 296 | uint32 | r |  | — | — | 否 | SLCAN 'S'/'Y' 与 config.can_baud/can_prot 不匹配而被拒绝的次数 |
 | `telemetry.encoder_ppairs` | 66 | float | r |  | — | — | 否 | 编码器当前使用的极对数 |
 | `telemetry.encoder_lost_frames` | 67 | int32 | r |  | — | — | 否 | 编码器丢帧计数 |
 | `telemetry.sec_enc_raw` | 201 | int32 | r |  | — | — | 否 | 齿轮式双编副编码器（输出轴侧）的原始读数，最近一次探测 / action.gear_capture / action.gear_read 时读到 |
@@ -277,6 +282,9 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `system.gear_status` | 205 | int8 | r |  | — | — | 否 | 最近一次齿轮式双编动作的结果：0 未执行、1 成功、-1 齿数/方向配置非法、-2 还没有参考（先 action.gear_capture）、-3 副编码器没响应、-4 门极使能时被拒绝 |
 | `system.can_prot_active` | 123 | int32 | r |  | — | — | 否 | 当前生效的 CAN 协议（0=旧 11-bit，1=CYBERBEAST） |
 | `system.can_fd` | 124 | bool | r |  | — | — | 否 | 当前是否以 CAN FD 运行 |
+| `system.usb_proto` | 297 | int32 | r |  | — | — | 否 | 当前实际运行的 USB CDC 协议（0=native，1=SLCAN）；与 config.usb_proto 对应，但只有重启后才更新 |
+| `system.slcan_state` | 298 | int32 | r |  | — | — | 否 | SLCAN 通道状态：0=关闭，1=打开，2=监听（L/M1） |
+| `system.slcan_host_id` | 299 | int32 | r |  | — | — | 否 | 从 SLCAN 主机帧学到的 Source 节点号（CYBERBEAST；0 = 未知） |
 | `system.can_baud_active` | 125 | int32 | r | bit/s | — | — | 否 | 当前生效的 CAN 速率（Classic 为位速率；FD 为数据域速率） |
 | `system.cogging_status` | 228 | int8 | r |  | — | — | 否 | 齿槽补偿标定状态：0 未运行 / 1 运行中 / 2 成功（表已写 RAM，用 action.save 落盘）/ -1 中止（离开电机模式或 CAN 超时）/ -2 太多点没收敛 / -3 正反两遍差异过大 / -4 超时 / -5 外环增益未配置 |
 | `system.cogging_progress` | 229 | int32 | r |  | — | — | 否 | 本次标定已完成的表点数（正转 + 反转，共 2×1024 点） |

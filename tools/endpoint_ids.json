@@ -1,5 +1,5 @@
 {
-  "next_id": 292,
+  "next_id": 300,
   "map": {
     "config.i_bw": 1,
     "config.i_max": 2,
@@ -290,6 +290,14 @@
     "config.mtpa_id_frac": 288,
     "telemetry.current_kt_eff": 289,
     "telemetry.mtpa_id": 290,
-    "telemetry.mtpa_gain": 291
+    "telemetry.mtpa_gain": 291,
+    "config.usb_proto": 292,
+    "telemetry.slcan_rx_frames": 293,
+    "telemetry.slcan_tx_frames": 294,
+    "telemetry.slcan_dropped": 295,
+    "telemetry.slcan_baud_reject": 296,
+    "system.usb_proto": 297,
+    "system.slcan_state": 298,
+    "system.slcan_host_id": 299
   }
 }

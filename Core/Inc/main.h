@@ -53,8 +53,8 @@ extern "C" {
  * 不再单独维护一个 float 版本号（旧的 VERSION_NUM / system.version 已删除）。
  * 发版时只改这里 + docs/README.md 的版本矩阵 + 发布说明。 */
 #define FW_VERSION_MAJOR		1
-#define FW_VERSION_MINOR		0
-#define FW_VERSION_REVISION		7
+#define FW_VERSION_MINOR		1
+#define FW_VERSION_REVISION		0
 /* 1 = 非正式发布（带 -dirty / -pre 后缀的构建）；正式版必须为 0。
  * 对应 ODrive 的 fw_version_unreleased，由 system.fw_version_unreleased 上报。 */
 #define FW_VERSION_UNRELEASED	1
@@ -77,6 +77,8 @@ void console_write_raw(const uint8_t *buf, uint32_t len);
 void Error_Handler(void);
 /* 芯片 96 位唯一 ID 的低 64 位（system.serial_number / CYBERBEAST 设备信息帧） */
 uint64_t board_serial_number(void);
+/* 当前实际运行的 USB CDC 协议（config.usb_proto 的开机锁存值） */
+uint8_t usb_proto_active(void);
 
 /* USER CODE BEGIN EFP */
 void fault_shutdown(void);		// gate drive off + PWM outputs off, register writes only

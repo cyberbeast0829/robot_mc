@@ -10,6 +10,7 @@
 #include "endpoint.h"
 #include "endpoint_defs.h"
 #include "main.h"
+#include "user_config.h"
 #include "usb_pwr.h"
 
 typedef enum{
@@ -116,6 +117,11 @@ static void ep_send_frame(const uint8_t *payload, uint16_t len){
 }
 
 void endpoint_serial_poll(void){
+	/* SLCAN 模式下 CDC 归 CANable 所有，0xAA 帧不解析也不应答 */
+	if(usb_proto_active() == USB_PROTO_SLCAN){
+		req_pending = 0;
+		return;
+	}
 	if(!req_pending){return;}
 	if(bDeviceState != CONFIGURED){
 		/* USB 在请求和应答之间断开了：丢掉请求，别把二进制响应

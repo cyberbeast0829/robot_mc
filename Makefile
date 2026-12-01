@@ -170,6 +170,7 @@ HOSTTEST_SCOPE = $(BUILD_DIR)/test_scope_law
 HOSTTEST_IPH = $(BUILD_DIR)/test_phase_current
 HOSTTEST_DTC = $(BUILD_DIR)/test_dtc_comp
 HOSTTEST_MTPA = $(BUILD_DIR)/test_mtpa
+HOSTTEST_SLCAN = $(BUILD_DIR)/test_slcan_codec
 
 hosttest: $(BUILD_DIR)
 	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_prefs_codec.c Core/Src/prefs_codec.c -lm -o $(HOSTTEST)
@@ -192,6 +193,8 @@ hosttest: $(BUILD_DIR)
 	./$(HOSTTEST_MTPA)
 	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_endpoint_proto.c Core/Src/endpoint.c -lm -o $(HOSTTEST_EP)
 	./$(HOSTTEST_EP)
+	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_slcan_codec.c Core/Src/slcan_codec.c -o $(HOSTTEST_SLCAN)
+	./$(HOSTTEST_SLCAN)
 
 # 上位机侧的 CAN 传输（rmc 包）：用 python-can 的 virtual 总线模拟设备，
 # 不需要硬件/适配器，但要 `pip install python-can`（所以不并进 hosttest）。

@@ -18,15 +18,29 @@
 
 extern uint32_t _reboot_cookie;
 
-static void can_mit_rx(const can_frame_t *f)
+static bool can_mit_is_for_me(const can_frame_t *f)
 {
+    return !f->is_remote
+        && (f->id_type == FDCAN_STANDARD_ID)
+        && ((f->id & 0x7Fu) == ((uint32_t)CAN_ID & 0x7Fu));
+}
+
+static void can_mit_rx(const can_frame_t *f, bool from_bridge)
+{
+    (void)from_bridge;
+
     /* 旧协议只走 11-bit 标准帧；CYBERBEAST 的扩展帧即使被同一过滤器收进来，
      * 也由协议层各自丢弃 */
     if (f->id_type != FDCAN_STANDARD_ID) { return; }
+    if (f->is_remote) { return; }
+
+    /* SLCAN 模式下硬件接受全部标准帧；这里必须自己按节点号过滤，否则别的节点
+     * 的 opcode 7 帧会被当成 MOTOR_CMD。native 模式下硬件已经过滤过一次，
+     * 这个比较只是一条指令。 */
+    if ((f->id & 0x7Fu) != ((uint32_t)CAN_ID & 0x7Fu)) { return; }
 
     /* The 11-bit CAN ID is (opcode << 7) | node_id - see the table in can.h.
-     * The hardware filter only accepts this node's ID, so just dispatch on
-     * the opcode.  Malformed frames (wrong length, NaN floats) are ignored */
+     * Malformed frames (wrong length, NaN floats) are ignored */
     uint32_t opcode = CAN_OPCODE(f->id);
     uint32_t dlc = f->len;
     int send_telemetry_reply = 0;
@@ -148,6 +162,8 @@ const can_protocol_t can_proto_legacy = {
     .id = CAN_PROT_LEGACY,
     .init = NULL,
     .rx = can_mit_rx,
+    .is_for_me = can_mit_is_for_me,
+    .is_broadcast = NULL,
     .tick_1ms = NULL,
     .poll = NULL,
 };

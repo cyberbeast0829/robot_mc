@@ -561,21 +561,37 @@ CYBERBEAST (`can_cyberbeast.c`) gotchas verified on the bench:
 
 ## USB 身份
 
-`usb_desc.c` 的 VID/PID 是 **`0x1209/0x4342`**（pid.codes 共享 VID，"CB" = CyberBeast）。
-**不要再出现 `0x1209/0x0D32`**——那是 ODrive Robotics 在 pid.codes 登记的 PID，上游
-`usb_desc.c` 或合并冲突里遇到它必须改回 `0x4342`。`0x1209` 下的 PID 需在 pid.codes
-提 PR 注册（要求公开仓库），未注册前只是暂用；换 ID 会让 Windows 重新枚举出新的 COM 号。
+`usb_desc.c` 的 VID/PID 是 **`0x16D0/0x117E`**（CANable 2.0），产品字符串
+`CyberBeast CANable`。序列号是芯片 96 位 UID 生成的 24 位十六进制（每块板唯一），
+`bcdDevice = 2.01`。换 VID/PID/序列号会让 Windows 重新枚举：旧机器的 COM 号会变，
+interface 2 需要重新用 Zadig 装 WinUSB。现场旧固件仍是 `0x1209/0x4342`，
+`rmc` 的自动发现同时探测这两组 ID。
 
-**复合设备**：`bDeviceClass=0xEF` + 两个 IAD，interface 0/1 = CDC（**端点分配和
-原来完全一样**：EP1 IN / EP3 OUT / EP2 通知），interface 2 = vendor specific
-（EP1 OUT / EP3 IN，走 fibre 风格的 endpoint 协议）。PMA 布局见 `usb_conf.h`。
+**只有一个 CDC**（interface 0/1，端点分配和原来完全一样：EP1 IN / EP3 OUT /
+EP2 通知）+ interface 2 = vendor specific（EP1 OUT / EP3 IN，fibre endpoint）。
+CDC 的协议由持久化 `config.usb_proto` 在开机时选择，`system.usb_proto` 报告实际值：
+
+- `0 = native`：ASCII 菜单 + `0xAA` endpoint + `myprintf` 走 CDC，和旧固件完全一样。
+- `1 = SLCAN`（默认）：CDC 是 CANable 2.0 兼容的 SLCAN 口；`myprintf`/菜单改走
+  **USART3**，`endpoint_serial`（0xAA）关闭；vendor interface 的 endpoint 仍可用
+  （`rmc --usb` 是切回 native 的带外通道）。
+- 切换：写 `config.usb_proto` → `action.save` → `action.reboot`；或 USART3 菜单
+  SETUP 的 `u` 项（下次上电生效）。`action.reset_config` 把默认值恢复成 1。
+- **SLCAN 桥接**（`slcan.c` / `slcan_codec.c`）：本节点单播只本地投递，广播本地 +
+  上总线，其他节点帧上总线；总线 RX 和控制器的 TX 都回显给 SLCAN 主机。**没有在
+  总线上见过真主站时**（`cb_bus_master_seen()`），CYBERBEAST 控制器 TX 只回显/丢弃，
+  不上总线（单节点不会因心跳没人 ACK 而 bus-off）；`C`/USB reset 会清掉主站标记。
+  见过主站后，发给该主机的 TX 不再上总线，其余 TX 上总线。`S` 只接受与
+  `config.can_baud`/`can_prot` 匹配的码；Classic 下 `Y` 不参与匹配（电机精灵等
+  固定发 `Y2/Y5`，canable2-fw 也忽略）。`O/C/S/Y/M/A` 成功回 `\r`，不匹配的 `O`
+  回 BEL；`C` 会清空本次 `S/Y` 请求并只关闭桥接，**不** `FDCAN_Stop()`。
+  ⚠ canable2-fw 的 `slcan.c` 是 GPL-3.0，**不要拷贝**；本实现只依据公开 LAWICEL 命令集。
+- **OTA 不能走这个 SLCAN 口**：进 OpenBootloader 后 App 的 USB 消失，bootloader 只有 CAN。
+
 `endpoint_usb.c` 的约束不能破坏：USB 中断只把 ≤64 B 从 PMA 拷进邮箱并让端点
 保持 NAK，解析/应答全在主循环 `endpoint_usb_poll()`；这是“不损失 FOC 高带宽”
 的关键。响应 ≤63 B（短包），不要发 64 B 整包。Windows 上 interface 2 需要
 Zadig 装 WinUSB（CDC 不受影响）。
-
-（历史：早先的复合描述符用的是 ODrive 的 PID `0x1209/0x0D32`，Windows 已为它
-绑过驱动，于是只出 COM 口、数据管道不启动；换成我们自己的 PID 后复合布局可用。）
 
 ## Endpoint 参数访问层（fibre 风格）
 

@@ -26,6 +26,7 @@
 #include "user_config.h"
 #include "math_ops.h"
 #include "structs.h"
+#include "slcan.h"
 /* USER CODE END 0 */
 
 uint32_t FDCAN_ram[512]; // 消息缓冲 RAM（512 words = 2 KB）。FD 布局：8×64B Rx + 8×64B Tx
@@ -142,9 +143,11 @@ void MX_CAN1_Init(void)
   hcan1.pMsgInfo          = &Node_msg;
   /* 滤波器元素个数必须与 can_rx_init() 实际写入的元素匹配：FDCAN_InitMsgRam()
    * 用它们计算消息 RAM 布局，并且 LSS/LSE = 0 时写进去的滤波器元素不会生效。
-   * 旧协议用 1 个标准滤波器；CYBERBEAST 用 1 个扩展滤波器。 */
-  hcan1.StdFilterSize     = (can_prot_running == CAN_PROT_LEGACY) ? 1 : 0;
-  hcan1.ExtFilterSize     = (can_prot_running == CAN_PROT_CYBERBEAST) ? 1 : 0;
+   * SLCAN 模式需要标准 + 扩展各一个“全接受”元素，否则标准远程帧会被
+   * GFC.RRFS=0（只接受匹配滤波器的远程帧）挡掉。 */
+  bool slcan_mode = (usb_proto_active() == USB_PROTO_SLCAN);
+  hcan1.StdFilterSize     = slcan_mode ? 1 : ((can_prot_running == CAN_PROT_LEGACY) ? 1 : 0);
+  hcan1.ExtFilterSize     = slcan_mode ? 1 : ((can_prot_running == CAN_PROT_CYBERBEAST) ? 1 : 0);
   hcan1.RxFifo0Size       = 8;
   hcan1.RxFifo0DataSize   = can_fd_running ? FDCAN_DATA_BYTES_64 : FDCAN_DATA_BYTES_8;
   hcan1.RxFifo1Size       = 0;
@@ -209,23 +212,46 @@ void can_rx_init(void)
 	filter.FilterConfig = FDCAN_FILTER_TO_RXFIFO0;
 	filter.FilterType   = FDCAN_FILTER_MASK;
 
-	if(can_prot_running == CAN_PROT_LEGACY){
+	if(usb_proto_active() == USB_PROTO_SLCAN){
+		/* 标准 + 扩展各一个全接受元素。GFC.RRFS/RRFE=0 时远程帧仍要过滤波器，
+		 * 没有这两个元素标准远程帧会被硬件直接丢掉。 */
+		filter.IdType    = FDCAN_STANDARD_ID;
+		filter.FilterID1 = 0;
+		filter.FilterID2 = 0;
+		FDCAN_ConfigFilter(FDCAN2, &filter);
+		filter.FilterIndex = 0;
+		filter.IdType    = FDCAN_EXTENDED_ID;
+		filter.FilterID1 = 0;
+		filter.FilterID2 = 0;
+		FDCAN_ConfigFilter(FDCAN2, &filter);
+	}
+	else if(can_prot_running == CAN_PROT_LEGACY){
 		filter.IdType    = FDCAN_STANDARD_ID;
 		filter.FilterID1 = CAN_ID & 0x7F;       // this node's ID, in the 11-bit standard ID field
 		filter.FilterID2 = 0x7F;                // match the 7 node ID bits; opcode bits are "don't care"
+		FDCAN_ConfigFilter(FDCAN2, &filter);
 	}
 	else{
 		filter.IdType    = FDCAN_EXTENDED_ID;
 		filter.FilterID1 = 0;                   // accept every extended frame ...
 		filter.FilterID2 = 0;                   // ... mask 0 = all bits "don't care"
+		FDCAN_ConfigFilter(FDCAN2, &filter);
 	}
-	FDCAN_ConfigFilter(FDCAN2, &filter);
 
-	/* Reject frames that do not match (and all remote frames).  Without this the
-	 * M_CAN default (ANFS = 00) accepts non-matching standard frames into FIFO 0,
-	 * which would make the filter above a no-op. */
-	FDCAN_ConfigGlobalFilter(FDCAN2, FDCAN_REJECT_STD, FDCAN_REJECT_EXT,
-	  FDCAN_REJECT_STD_REMOTE, FDCAN_REJECT_EXT_REMOTE);
+	/* SLCAN 模式要把总线上所有帧（标准/扩展/远程）转给主机，所以不匹配的帧
+	 * 也要落进 FIFO0；native 模式保持原来的严格过滤。
+	 * 注意：SLCAN 模式下 legacy 协议靠 can_mit_rx() 里的软件节点号过滤兜底。 */
+	if(usb_proto_active() == USB_PROTO_SLCAN){
+		FDCAN_ConfigGlobalFilter(FDCAN2, FDCAN_ACCEPT_STD_IN_RX_FIFO0,
+		  FDCAN_ACCEPT_EXT_IN_RX_FIFO0, FDCAN_FILTER_STD_REMOTE, FDCAN_FILTER_EXT_REMOTE);
+	}
+	else{
+		/* Reject frames that do not match (and all remote frames).  Without this the
+		 * M_CAN default (ANFS = 00) accepts non-matching standard frames into FIFO 0,
+		 * which would make the filter above a no-op. */
+		FDCAN_ConfigGlobalFilter(FDCAN2, FDCAN_REJECT_STD, FDCAN_REJECT_EXT,
+		  FDCAN_REJECT_STD_REMOTE, FDCAN_REJECT_EXT_REMOTE);
+	}
 }
 
 void can_tx_init(CANTxMessage *msg){
@@ -260,25 +286,28 @@ static uint32_t dlc_from_len(uint8_t len){
         return FDCAN_DLC_BYTES_64;
 }
 
-/* 发一帧。FD 模式下所有帧都用 FD 格式（与 ODrive 一致），但 ≤8 字节的帧
- * 不启用 BRS：控制/查询帧没有必要付数据域提速的开销。
+/* 发一帧到总线（不做 SLCAN 回显/抑制）。
+ * FD 模式下所有帧都用 FD 格式（与 ODrive 一致）；remote/fd/brs 由调用者决定。
  * ⚠ Classic 模式下必须拒绝 >8 字节：Tx FIFO 元素只有 8 字节，硬塞 64 字节
  * 会踩坏消息 RAM。 */
-bool can_send_frame(uint32_t id, uint32_t id_type, const uint8_t *data, uint8_t len){
+bool can_send_frame_ex(uint32_t id, uint32_t id_type, bool remote, bool fd, bool brs,
+                       const uint8_t *data, uint8_t len){
         if(len > CAN_MAX_FRAME_BYTES){return false;}
-        if(!can_fd_running && (len > 8u)){return false;}
+        if(fd && !can_fd_running){return false;}
+        if(!fd && (len > 8u)){return false;}
+        if(remote && (fd || (len > 8u))){return false;}
 
         FDCAN_TxHeaderType h;
         memset(&h, 0, sizeof(h));
         h.IdType        = id_type;
         h.ID            = id;
-        h.TxFrameType   = FDCAN_DATA_FRAME;
+        h.TxFrameType   = remote ? FDCAN_REMOTE_FRAME : FDCAN_DATA_FRAME;
         h.ErrorState    = FDCAN_ESI_PASSIVE;
         h.TxEventFifo   = FDCAN_NO_TX_EVENTS;
         h.MsgMarker     = 0x55;
         h.DataLength    = dlc_from_len(len);
-        h.FDFormat      = can_fd_running ? FDCAN_FD_CAN : FDCAN_CLASSIC_CAN;
-        h.BitRateSwitch = (can_fd_running && (len > 8u)) ? FDCAN_BRS_ON : FDCAN_BRS_OFF;
+        h.FDFormat      = fd ? FDCAN_FD_CAN : FDCAN_CLASSIC_CAN;
+        h.BitRateSwitch = (fd && brs) ? FDCAN_BRS_ON : FDCAN_BRS_OFF;
         /* 发送路径现在有两个上下文：控制帧的应答/心跳在 40 kHz 中断里，
          * SDO 应答和描述符流式发送在主循环（cb_poll / cb_defer 队列）。
          * FDCAN_AddMsgToTxFifoQ() 是"读 PutIndex → 往消息 RAM 拷贝 → 置 TXBAR"，
@@ -289,6 +318,24 @@ bool can_send_frame(uint32_t id, uint32_t id_type, const uint8_t *data, uint8_t 
         __disable_irq();
         bool ok = FDCAN_AddMsgToTxFifoQ(FDCAN2, &h, (uint8_t *)data) == SUCCESS;
         __set_PRIMASK(primask);
+        return ok;
+}
+
+/* 控制器自己的 TX（应答/遥测/心跳/SDO/描述符）走这里：
+ *   - SLCAN 打开且目标是 SLCAN 主机 → 只回显，不上总线；
+ *   - 否则上总线，成功后回显一份给 SLCAN 主机（等价于外部适配器在总线上看到它）。 */
+bool can_send_frame(uint32_t id, uint32_t id_type, const uint8_t *data, uint8_t len){
+        bool fd = can_fd_running;
+        bool brs = can_fd_running && (len > 8u);
+        /* native 模式不要为两个 hook 付调用开销（40 kHz 中断的余量很小） */
+        bool slcan = (usb_proto_active() == USB_PROTO_SLCAN);
+        if(slcan && slcan_tx_intercept(id, id_type, false, fd, brs, data, len)){
+                return true;
+        }
+        bool ok = can_send_frame_ex(id, id_type, false, fd, brs, data, len);
+        if(ok && slcan){
+                slcan_tx_echo(id, id_type, false, fd, brs, data, len);
+        }
         return ok;
 }
 
@@ -306,11 +353,17 @@ bool can_rx_fetch(can_frame_t *f){
          * `FDCAN2->RXF0S & FDCAN_RXF0S_F0FL`）。空 FIFO 是常见路径。 */
         if((FDCAN2->RXF0S & FDCAN_RXF0S_F0FL) == 0u){return false;}
         if(FDCAN_GetRxMsg(FDCAN2, FDCAN_RX_FIFO0, &h, f->data) != SUCCESS){return false;}
-        if(h.RxFrameType != FDCAN_DATA_FRAME){return false;}
-        f->id      = h.ID;
-        f->id_type = h.IdType;
-        f->len     = DLCtoBytes[h.DataLength >> FDCAN_ELEMENT_DLC_OFFSET];
+        bool remote = (h.RxFrameType != FDCAN_DATA_FRAME);
+        /* native 模式保持原来的行为；SLCAN 模式需要把远程帧也转给主机 */
+        if(remote && (usb_proto_active() != USB_PROTO_SLCAN)){return false;}
+        f->id        = h.ID;
+        f->id_type   = h.IdType;
+        f->is_remote = remote ? 1u : 0u;
+        f->is_fd     = (h.FDFormat == FDCAN_FD_CAN) ? 1u : 0u;
+        f->is_brs    = (h.BitRateSwitch == FDCAN_BRS_ON) ? 1u : 0u;
+        f->len       = DLCtoBytes[h.DataLength >> FDCAN_ELEMENT_DLC_OFFSET];
         if(f->len > CAN_MAX_FRAME_BYTES){f->len = CAN_MAX_FRAME_BYTES;}
+        if(remote){f->is_fd = 0u; f->is_brs = 0u;}
         return true;
 }
 

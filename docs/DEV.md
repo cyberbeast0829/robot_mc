@@ -1862,7 +1862,8 @@ python tools/cogging_test.py --port COM10 on           # 打开补偿（RAM）
 | 传输 | 端点 | 外层 | 实现 |
 |---|---|---|---|
 | CAN（CYBERBEAST SDO） | 29-bit 扩展帧 | `PARAM_READ(0x20)` / `PARAM_WRITE(0x21)` + 描述符 `0x24/0x25`，**没有 status 字节**（见 "CAN：协议选择与 CYBERBEAST"） | `can_cyberbeast.c` |
-| CDC 虚拟串口 | EP1 IN / EP3 OUT | `AA` + `LEN` + `CRC8` + payload + `CRC16`（和 ASCII 菜单共用数据流） | `endpoint_serial.c` |
+| CDC 虚拟串口（`usb_proto=0`） | EP1 IN / EP3 OUT | `AA` + `LEN` + `CRC8` + payload + `CRC16`（和 ASCII 菜单共用数据流） | `endpoint_serial.c` |
+| CDC（`usb_proto=1`，SLCAN） | EP1 IN / EP3 OUT | LAWICEL/CANable 2.0 ASCII（`t/T/r/R/d/D/b/B`、`O/C/S/Y/M/A/V/E`） | `slcan.c` / `slcan_codec.c` |
 | vendor interface 2（fibre） | EP3 IN / EP1 OUT | 一个 USB bulk 包 = 一个 PAYLOAD（无外层、无 CRC） | `endpoint_usb.c` |
 
 **出货的板子没有 USB 座，客户只有 CAN 这一条路**（`rmc`，默认走 CAN），
@@ -1872,9 +1873,73 @@ CAN 那条直接调 `endpoint_handler()`，不经过 `endpoint_process()`：因�
 描述符 CRC 的版本校验（描述符要自己用 `0x24/0x25` 拉一遍），也**没有状态码** ——
 只写端点/`require` 不满足/被限幅，写 ACK 一律照常返回，主站必须读回校验。
 
-USB 描述符是复合设备：interface 0/1 是 CDC（`bDeviceClass=0xEF` + IAD），
+USB 描述符是复合设备：interface 0/1 是 **单个** CDC（`bDeviceClass=0xEF` + IAD），
 interface 2 是 vendor specific（EP1 OUT / EP3 IN），见
 `Core/Src/usb_desc.c`、`usb_conf.h` 的 PMA 布局。CDC 的端点分配和以前完全一样。
+VID/PID 是 CANable 2.0 的 `0x16D0/0x117E`，序列号由芯片 96 位 UID 生成。
+
+CDC 的协议由持久化 `config.usb_proto` 在**开机时**选择（`system.usb_proto` 是实际值）：
+
+- `0 = native`：原来的 ASCII 菜单 + `0xAA` endpoint + `myprintf`，逐位不变。
+- `1 = SLCAN`（默认）：CDC 只跑 SLCAN；`myprintf`/菜单改走 USART3；
+  `endpoint_serial` 关闭；vendor interface 的 endpoint 仍可用（`rmc --usb`）。
+- 切换：`set config.usb_proto 0/1` → `action.save` → `action.reboot`，或 USART3
+  SETUP 的 `u`。`action.reset_config` 恢复默认 1。
+
+### USB / CANable（SLCAN）
+
+`slcan.c` 只在 `usb_proto_active() == USB_PROTO_SLCAN` 时工作：
+
+- **主机 → 本节点单播**：只进注入队列，40 kHz 中断里按总线帧的上下文调用
+  `can_proto_rx(..., from_bridge=true)`，不上总线。
+- **主机 → 本节点广播**（CYBERBEAST msgtype ≥ 0x80 且 Dest 命中）：本地投递 + 上总线。
+- **主机 → 其他节点**：`can_send_frame_ex()` 上总线。
+- **总线 RX**：`slcan_on_bus_rx()` 复制原始帧到接收环，主循环格式化后走 CDC。
+- **控制器 TX**：`can_send_frame()` 的钩子判断目标是不是 SLCAN 主机：
+  - CYBERBEAST 用主机帧的 `Source` 学 `slcan_host_id`，`Dest == host` 的帧只回显；
+  - legacy 用“本地注入期间 + `ID == CAN_MASTER`”判定（legacy 没有源地址）；
+  - 其他 TX 上总线，成功后回显一份。
+  - **没有在总线上见过真主站时**（`cb_bus_master_seen() == false`），CYBERBEAST
+    控制器 TX 一律只回显（通道关着就丢弃），不上总线 —— 单节点/外部适配器关闭时
+    心跳不会把 TEC 顶到 bus-off。`C` 关闭通道和 USB reset 会清掉这个“主站已见”标记。
+  - ⚠ 一旦总线上见过真主站（`cb_master_from_bus`），本地注入的 `Source` **不会**
+    改写心跳/应答的目的地；USB 主机与总线主站同时在线时，USB 主机要用同一个
+    `Source`，否则收不到只属于它的回显。
+- **命令应答**：`O/C/S/Y/M/A` 成功返回 `\r`（CANable/Lawicel 语义，python-can 的
+  slcan 依赖它）；`S` 与当前 `config.can_baud` 不匹配时 `O` 返回 BEL。
+  `V` 返回 `V<major>.<minor>.<revision>\r`，`E` 返回 `E<ECR:16><PSR:8>\r`。
+- **位率**：`S` 只接受与 `config.can_baud`/`can_prot` 匹配的码；不匹配时 `O`
+  返回 BEL 并保持关闭，`telemetry.slcan_baud_reject` 递增。运行期不重初始化 FDCAN。
+  **Classic 下 `Y`（FD 数据速率）不参与匹配**：很多上位机（电机精灵等）不管
+  是不是 FD 都会固定发 `Y2`/`Y5`，canable2-fw 也是忽略的；把它当错误会让 `O`
+  直接 BEL，而总线实际仍是 Classic。`C` 会清空本次会话的 `S`/`Y` 请求，避免上一次
+  工具失败留下的 `Y2` 让下一次 `O` 一直 BEL。
+- **通道**：`O` 打开，`L`/`M1` 监听（禁止注入），`C` 关闭桥接（**不**停 FDCAN）。
+- **滤波器**：SLCAN 模式把全局滤波器放宽到接受全部标准/扩展帧（远程帧按需），
+  legacy 协议在 `can_mit_rx()` 里补软件节点号过滤；native 模式保持原来的严格过滤。
+- **缓冲**：`slcan_rx_ring`（总线 RX + TX 回显，32 帧）、`inject_ring`（8 帧）、
+  `usb_rx_ring`（256 B）、`tx_ring`（2 KB）。满时丢弃并计入
+  `telemetry.slcan_dropped`；flash 保存/主循环长阻塞会丢帧。
+- **OTA**：进 OpenBootloader 后 App 的 USB 消失，bootloader 只有 CAN，所以不能
+  用这个 SLCAN 口刷机；仍需外部 CANable 或总线上另一个节点。
+- **许可**：SLCAN 编解码按公开 LAWICEL 命令集实现；canable2-fw 的 `slcan.c` 是
+  GPL-3.0，不能拷贝。
+
+台架：
+
+```bash
+python -c "import can; b=can.Bus(interface='slcan', channel='COMx', bitrate=1000000); print(b.recv(timeout=1))"
+python tools/slcan_cb.py --port COMx --cyberbeast-classic
+rmc --usb get system.usb_proto
+```
+
+单节点台架（只有控制器 + 本板 USB）在 **SLCAN 通道打开、且已从主机帧学到
+`Source`** 时不会因为缺少 ACK 而 bus-off：发给该主机的控制器 TX 只回显。没有在
+总线上见过真主站时，控制器 TX 一律只回显/丢弃（见上一条），关闭通道也不会把心跳
+发到总线。一旦见过真主站（例如用外部 CANable 查过一次），关闭那个适配器后心跳仍会
+回到总线；单节点没有 ACK 时 TEC 会继续上升：128 进入 error-passive，继续到 255
+就是 bus-off。测试时保持适配器打开，或发现 `can_tec` 升高后用 USB 重启。发往其他
+节点/广播的帧仍然需要总线上有节点 ACK。
 
 > **不是 odrivetool 的线上协议**：本固件保留 `EP_REQ_WRITE`（bit14）显式区分
 > 读写、响应多一个 `status` 字节、endpoint 0 的版本探测是 `[crc][len]`。标量

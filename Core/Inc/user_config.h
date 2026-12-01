@@ -147,6 +147,14 @@ extern "C" {
  * 只在 FD 模式下生效，且**下次上电**才应用（DBTP/TDCR 只能在 init 模式写）。 */
 #define CAN_TDC                 __int_reg[139]
 #define INPUT_MODE              __int_reg[140]									// 输入整形模式（INPUT_MODE_x，见 foc.h）
+/* USB CDC 的协议模式，**下次上电生效**：
+ *   0 = native：ASCII 菜单 + 0xAA endpoint 帧（原来的 CDC 行为）
+ *   1 = SLCAN：CANable 2.0 兼容的 SLCAN 虚拟 CAN 口（默认）
+ * SLCAN 模式下 myprintf/菜单走 USART3，0xAA endpoint 关闭；vendor interface
+ * 的 fibre endpoint 仍然可用（rmc --usb 是切回 native 的备用通道）。 */
+#define USB_PROTO_NATIVE        0
+#define USB_PROTO_SLCAN         1
+#define USB_PROTO               __int_reg[151]
 /* ---- 齿轮式双编（断电记忆输出轴位置）----
  * 主编码器在转子轴上，副编码器在一个与转子齿轮啮合、齿数不同的齿轮上（SPI 共
  * 用 SPI1，NSS 独立）。两路单圈绝对读数合起来解出"转子第几圈"，上电即恢复输出轴

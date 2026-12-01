@@ -19,7 +19,12 @@ def test_usb_discovery_enumerates_all_cdc_and_vendor_devices(monkeypatch):
     monkeypatch.setattr(
         discovery, "SerialTransport",
         lambda port, baud, timeout: _Transport("CDC " + port))
-    monkeypatch.setattr(discovery, "_usb_devices", lambda vid, pid: ["usb-a", "usb-b"])
+    def _devices(vid, pid):
+        if (vid, pid) == (discovery.DEFAULT_VID, discovery.DEFAULT_PID):
+            return ["usb-a", "usb-b"]
+        return []
+
+    monkeypatch.setattr(discovery, "_usb_devices", _devices)
     monkeypatch.setattr(
         discovery, "UsbTransport",
         lambda **kwargs: _Transport("USB " + kwargs["device"]))
@@ -118,15 +123,21 @@ def test_usb_discovery_skips_already_connected_vendor_interface(monkeypatch):
         address = 2
 
     opened = []
+
+    def _devices(vid, pid):
+        if (vid, pid) == (discovery.DEFAULT_VID, discovery.DEFAULT_PID):
+            return [UsbDevice()]
+        return []
+
     monkeypatch.setattr(discovery, "_cdc_ports", lambda *args: [])
-    monkeypatch.setattr(discovery, "_usb_devices", lambda vid, pid: [UsbDevice()])
+    monkeypatch.setattr(discovery, "_usb_devices", _devices)
     monkeypatch.setattr(
         discovery, "UsbTransport",
         lambda **_kwargs: opened.append("opened"))
 
     devices, errors = discovery.discover_devices(
         {"usb_interface": 2}, include_can=False, vendor=True,
-        exclude_transports={"USB 1209:4342 interface 2 bus 1 address 2"})
+        exclude_transports={"USB 16d0:117e interface 2 bus 1 address 2"})
 
     assert devices == []
     assert opened == []

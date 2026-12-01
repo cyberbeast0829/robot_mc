@@ -97,6 +97,8 @@ void MX_USB_Init(void)
     EXTI_InitStructure.EXTI_LineCmd = ENABLE;
     EXTI_InitPeripheral(&EXTI_InitStructure);
 
+    /* 序列号必须在拉高 DP、主机开始枚举之前生成 */
+    Virtual_Com_Port_BuildSerial();
     USB_Init();
 }
 
