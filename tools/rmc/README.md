@@ -79,16 +79,22 @@ m0.<TAB> 补全；输入 help() 查看用法，exit 退出。
 
 - shell 启动时被动发现配置 CAN 通道上的活动节点，并扫描匹配 VID/PID 的 CDC、
   vendor USB；运行中持续监测断连并发现新连接。连接信息包含 `mN`、固件
-  `system.serial_number`（固定 16 位十六进制）、固件版本
-  `fw_version_major.minor.revision.unreleased` 和硬件版本
-  `hw_version_major.minor.variant`。也可在 shell 中反复 `connect(...)` 加入设备。
+  `system.serial_number`（固定 16 位十六进制）、`can_id`（`config.can_id` /
+  CAN 链路节点号）、固件版本 `fw_version_major.minor.revision.unreleased` 和
+  硬件版本 `hw_version_major.minor.variant`。也可在 shell 中反复
+  `connect(...)` 加入设备。
 - 连接状态约每秒检查一次，连续两次探测失败才报告断开，以避免瞬时丢帧误判。
   CAN 自动发现依赖节点发送活动帧；静默节点可用 `connect(node_id=...)` 手动连接。
-- `mN` 按本次 shell 会话中首次连接顺序分配；同一序列号断开后重连会复用原名称。
+- `mN` 按本次 shell 会话中首次连接顺序分配；设备唯一性由
+  `system.serial_number + can_id` 决定，CAN 再叠加总线（通道/速率），避免不同
+  总线上的同号设备互相覆盖。CAN 上两个节点即使报告相同的 `system.serial_number`，
+  只要 `can_id` 不同就会保持两个 `mN`；同一设备断开后重连仍复用原名称。
   若固件没有序列号端点或读取失败，会以连接路径作为临时身份并显示 `unknown`。
-- 一台电机同时通过 CAN 和 USB 连接时，按序列号合并为同一设备；连接重复项不会
-  创建第二个 `mN`。CAN 多节点共享同一个 CAN 通道/适配器，不会为每个节点重复打开
-  slcan 串口。shell 是串行访问，CAN 总线上仍必须只有一个主站发命令。
+- 一台电机同时通过 CAN 和 USB 连接时，若 serial + can_id 相同（CAN ID 读不到时
+  退回只看 UID）且只对应一台已连接设备，仍会合并为同一设备；serial 相同但
+  `can_id` 不同则保留为独立的 `mN`。CAN 多节点共享同一个 CAN 通道/适配器，不会
+  为每个节点重复打开 slcan 串口。shell 是串行访问，CAN 总线上仍必须只有一个
+  主站发命令。
 - 读：表达式（`m0.config.i_max`）；写：赋值（`m0.config.i_max = 3.5`，写后自动读回）；
   动作：`m0.action.xxx()`。
 - **tab 补全**由 `__dir__` 提供，IPython 直接识别 `m0.config.`、`m1.action.` 等路径。

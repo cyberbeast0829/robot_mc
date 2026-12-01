@@ -124,6 +124,22 @@ def _device_with_serial(serial_number):
     return dev
 
 
+def _device_with_serial_and_can_id(serial_number, can_id):
+    params = dict(MemoryLink().params)
+    params[30] = ("system.serial_number", "uint64", "r", serial_number)
+    params[23] = ("config.can_id", "int32", "rw", can_id)
+    dev = Device(link=MemoryLink(params))
+    dev.fetch_descriptor()
+    return dev
+
+
+def test_device_status_colors_serial_and_can_id(capsys):
+    print_device_status("m0", _device_with_serial_and_can_id(0xABCDEF, 7))
+    output = capsys.readouterr().out
+    assert "serial=\x1b[36m0x0000000000ABCDEF" in output
+    assert "can_id=\x1b[36m7" in output
+
+
 def test_serial_number_assigns_stable_names_after_reconnect():
     session = ShellSession(_device_with_serial(0x1234))
     assert list(session.devices) == ["m0"]
@@ -150,8 +166,117 @@ def test_duplicate_serial_is_merged_and_connection_is_colored(capsys):
     output = capsys.readouterr().out
     assert "\x1b[" in output
     assert "0x0000000000ABCDEF" in output
+    assert "can_id=\x1b[33munknown" in output
     assert "fw=1.2.3.2" in output
     assert "hw=4.2.89" in output
+
+
+def test_can_and_usb_with_same_serial_and_can_id_are_merged():
+    class CanLink(MemoryLink):
+        is_can = True
+        node_id = 2
+
+        def describe(self):
+            return "can test node=2"
+
+    params = dict(MemoryLink().params)
+    params[30] = ("system.serial_number", "uint64", "r", 0x1234)
+    can = Device(link=CanLink(params))
+    can.fetch_descriptor()
+    session = ShellSession(can)
+
+    name, existing, added = session.register(
+        _device_with_serial_and_can_id(0x1234, 2))
+    assert (name, added) == ("m0", False)
+    assert existing is can
+    assert list(session.devices) == ["m0"]
+
+
+def test_can_and_usb_with_same_serial_but_different_can_id_are_not_merged():
+    class CanLink(MemoryLink):
+        is_can = True
+        node_id = 2
+
+        def describe(self):
+            return "can test node=2"
+
+    params = dict(MemoryLink().params)
+    params[30] = ("system.serial_number", "uint64", "r", 0x1234)
+    can = Device(link=CanLink(params))
+    can.fetch_descriptor()
+    session = ShellSession(can)
+
+    name, existing, added = session.register(
+        _device_with_serial_and_can_id(0x1234, 3))
+    assert (name, added) == ("m1", True)
+    assert existing is session.devices["m1"]
+    assert list(session.devices) == ["m0", "m1"]
+
+
+def test_reused_name_does_not_alias_another_can_node():
+    """同名复用不能把两个不同 can_id 的设备映射到同一个 mN。"""
+    params = dict(MemoryLink().params)
+    params[30] = ("system.serial_number", "uint64", "r", 0x1234)
+
+    def make(node_id):
+        class CanLink(MemoryLink):
+            is_can = True
+
+            def __init__(self):
+                super().__init__(params)
+                self.node_id = node_id
+
+            def describe(self):
+                return "can test"
+
+        device = Device(link=CanLink())
+        device.fetch_descriptor()
+        return device
+
+    session = ShellSession(make(2))
+    assert list(session.devices) == ["m0"]
+    session.disconnect("m0")
+
+    name1, first, added1 = session.register(make(1))
+    assert (name1, added1) == ("m1", True)
+    assert first.can_node_id() == 1
+
+    name2, second, added2 = session.register(make(2))
+    assert (name2, added2) == ("m0", True)
+    assert second.can_node_id() == 2
+    assert set(session.devices) == {"m0", "m1"}
+
+
+def test_same_serial_and_can_id_on_different_buses_stay_distinct():
+    params = dict(MemoryLink().params)
+    params[30] = ("system.serial_number", "uint64", "r", 0x1234)
+
+    def make(bus):
+        class CanLink(MemoryLink):
+            is_can = True
+            node_id = 1
+
+            def __init__(self):
+                super().__init__(params)
+
+            def describe(self):
+                return "can " + bus
+
+        device = Device(link=CanLink())
+        device.fetch_descriptor()
+        return device
+
+    session = ShellSession(make("A"))
+    session.disconnect("m0")
+
+    name_b, bus_b, added_b = session.register(make("B"))
+    assert (name_b, added_b) == ("m0", True)
+    assert bus_b.describe() == "can B"
+
+    name_a, bus_a, added_a = session.register(make("A"))
+    assert (name_a, added_a) == ("m1", True)
+    assert bus_a.describe() == "can A"
+    assert set(session.devices) == {"m0", "m1"}
 
 
 def test_missing_serial_uses_transport_identity_and_displays_unknown(capsys):

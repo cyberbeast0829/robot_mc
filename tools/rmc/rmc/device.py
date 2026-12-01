@@ -68,6 +68,8 @@ class Device:
         self._root = None
         self._serial_number_loaded = False
         self.serial_number = None
+        self._can_id_loaded = False
+        self._can_id = None
 
     # -- 生命周期 ---------------------------------------------------------
 
@@ -160,16 +162,45 @@ class Device:
         value = self.read_serial_number()
         return "0x%016X" % value if value is not None else None
 
+    def can_node_id(self):
+        """CAN node ID：CAN 链路直接取 link；USB 读 ``config.can_id``。"""
+        if self._can_id_loaded:
+            return self._can_id
+        self._can_id_loaded = True
+        if getattr(self.link, "is_can", False):
+            self._can_id = int(self.link.node_id)
+            return self._can_id
+        if "config.can_id" in self.by_name:
+            try:
+                value = int(self.read("config.can_id"))
+                if 0 <= value <= 0x7F:
+                    self._can_id = value
+            except (EpError, KeyError, TypeError, ValueError, OverflowError):
+                pass
+        return self._can_id
+
     def identity_key(self):
-        """以固件 UID 去重；读不到时退回到可重连的传输定位符。"""
+        """稳定名称键。
+
+        设备唯一性由 ``serial_number + can_id`` 决定，CAN 再叠加总线
+        （通道/速率），避免两条总线上的同 UID、同节点号设备互相覆盖。
+        UID 在批次上重复时，不同 can_id 仍是不同设备；只有 serial 和
+        can_id 都相同、且在同一条总线上的重复枚举才会被合并。
+        """
         serial_number = self.read_serial_number()
+        can_id = self.can_node_id()
+        if getattr(self.link, "is_can", False):
+            if serial_number is not None and can_id is not None:
+                return ("can", self.describe(), serial_number, can_id)
+            if can_id is not None:
+                return ("can", self.describe(), can_id)
+        if serial_number is not None and can_id is not None:
+            return ("serial+can", serial_number, can_id)
         if serial_number is not None:
             return ("serial", serial_number)
-        if getattr(self.link, "is_can", False):
-            location = "%s node=%d" % (self.describe(), self.link.node_id)
-        else:
-            location = self.describe()
-        return ("path", location)
+        if can_id is not None:
+            return ("path+can", self.describe(), can_id)
+        return ("path", self.describe())
 
     # -- 公共 API ---------------------------------------------------------
 
@@ -237,6 +268,8 @@ class Device:
         serial_number = self.read_serial_number()
         info["serial_number"] = (
             "0x%016X" % serial_number if serial_number is not None else "unknown")
+        can_id = self.can_node_id()
+        info["can_id"] = can_id if can_id is not None else "unknown"
         for key in ("major", "minor", "revision", "unreleased"):
             name = "system.fw_version_" + key
             if name in self.by_name:

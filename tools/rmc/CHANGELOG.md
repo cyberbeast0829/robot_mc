@@ -1,5 +1,15 @@
 # 变更记录
 
+## 0.2.2
+
+- 修复 CAN 多节点发现：设备唯一性改为 `system.serial_number + can_id`，CAN 再
+  叠加总线（通道/速率）。两块电机板报告相同 UID 时，不同 `can_id` 仍会显示为两个
+  `mN`（此前第二台会被当作重复设备关闭）；只有 serial、can_id 和总线都相同的重复
+  枚举才会合并。
+- CAN 与 USB 两条链路在 serial + can_id 相同（CAN ID 读不到时退回 UID）且只有
+  一台已连接设备时仍会合并。
+- 连接信息增加彩色的 `can_id`（与 `serial` 一样：已知为青色、未知为黄色）。
+
 ## 0.2.1
 
 - USB 身份改为 CANable 2.0 的 `0x16D0:0x117E`（产品名 `CyberBeast CANable`，

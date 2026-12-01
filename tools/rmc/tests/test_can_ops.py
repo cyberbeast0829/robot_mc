@@ -93,7 +93,7 @@ def test_proxy_reads_over_can():
         bus.shutdown()
 
 
-def test_multiple_nodes_share_one_can_bus_and_use_serial_identity():
+def test_multiple_nodes_share_one_can_bus_use_node_identity():
     channel = "rmc_multi_node_test"
     first_bus = can.Bus(interface="virtual", channel=channel)
     second_bus = can.Bus(interface="virtual", channel=channel)
@@ -125,6 +125,47 @@ def test_multiple_nodes_share_one_can_bus_and_use_serial_identity():
         first.write("config.f", 1.0)
         assert first_fake.values[10] == 1.0
         assert second_fake.values[10] == 3.5
+    finally:
+        manager.close()
+        first_fake.stop()
+        second_fake.stop()
+        first_bus.shutdown()
+        second_bus.shutdown()
+
+
+def test_can_nodes_with_duplicate_serial_are_not_merged():
+    """两块电机板可能报告同一个 UID；CAN 名称必须按 node_id 区分。"""
+    channel = "rmc_duplicate_serial_test"
+    first_bus = can.Bus(interface="virtual", channel=channel)
+    second_bus = can.Bus(interface="virtual", channel=channel)
+    same_serial = 0x3051384550120836
+    first_fake = FakeDevice(first_bus, False, node_id=1,
+                            serial_number=same_serial).start()
+    second_fake = FakeDevice(second_bus, False, node_id=2,
+                             serial_number=same_serial).start()
+    manager = CanBusManager()
+    try:
+        # 先建监听 link，再发心跳；virtual 总线不会把更早的帧补发给新监听者
+        manager.link(interface="virtual", channel=channel, node_id=1, timeout=0.5)
+        for node_id, bus in ((1, first_bus), (2, second_bus)):
+            heartbeat = cb_id(CB_PRI_CONFIG, 0x48, 0xFE, node_id)
+            bus.send(can.Message(arbitration_id=heartbeat, is_extended_id=True,
+                                 data=b"\x00" * 8))
+        devices, errors = discover_devices(
+            {"interface": "virtual", "channel": channel, "node_id": 1,
+             "timeout": 0.5},
+            include_usb=False, seconds=0.1, can_manager=manager)
+        assert errors == []
+        assert len(devices) == 2
+        first, second = devices
+        session = ShellSession(can_manager=manager)
+        assert session.register(first)[0] == "m0"
+        assert session.register(second)[0] == "m1"
+        assert list(session.devices) == ["m0", "m1"]
+        assert first.serial_number_hex == second.serial_number_hex
+        assert first.can_node_id() == 1 and second.can_node_id() == 2
+        assert first.identity_key() != second.identity_key()
+        assert first.identity_key()[2] == second.identity_key()[2] == same_serial
     finally:
         manager.close()
         first_fake.stop()

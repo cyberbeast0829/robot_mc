@@ -71,7 +71,7 @@ def _print_discovery_errors(session, errors, prefix):
 HELP_TEXT = """\
 可用对象/函数：
   m0, m1, ...           每台设备的参数树（m0.<TAB> 补全）
-  connect(...)          再连接一台设备；按 serial_number 去重并恢复原名称
+  connect(...)          再连接一台设备；按 serial_number + can_id 去重并恢复原名称
   disconnect("m0")      断开设备；重新连接后原名称不变
   devices()             列出已连接设备、序列号、硬件与固件版本
   help()                显示本帮助
@@ -104,6 +104,7 @@ class ShellSession:
         self._lock = threading.RLock()
         self.devices = {}
         self._identity_names = {}
+        self._serial_names = {}
         self._next_index = 0
         self._selected_name = None
         self.discovery_errors = []
@@ -127,9 +128,69 @@ class ShellSession:
                 return self.devices[self._selected_name]
             return next(iter(self.devices.values()), None)
 
+    @staticmethod
+    def _is_can(device):
+        return bool(getattr(device.link, "is_can", False))
+
+    def _merge_by_serial(self, device, serial_number, can_id):
+        """同一台电机的 CAN/USB 两条链路仍按 UID + CAN ID 合并。
+
+        只在“同 UID 已连接设备恰好一台，且传输类型不同”时合并，同时要求
+        CAN ID 不冲突（读不到 CAN ID 时才退回只看 UID）。两条 CAN 节点报
+        告相同 UID 时不能合并，否则多轴会少一台。
+        """
+        if serial_number is None:
+            return None
+        matches = []
+        for name, existing in self.devices.items():
+            if existing.read_serial_number() != serial_number:
+                continue
+            other_can = existing.can_node_id()
+            if can_id is not None and other_can is not None and other_can != can_id:
+                continue
+            matches.append((name, existing))
+        if len(matches) != 1:
+            return None
+        name, existing = matches[0]
+        if self._is_can(existing) == self._is_can(device):
+            return None
+        return name, existing
+
+    def _remember_serial(self, serial_number, can_id, name):
+        if serial_number is not None:
+            self._serial_names.setdefault((serial_number, can_id), set()).add(name)
+
+    def _reuse_serial_name(self, serial_number, can_id):
+        """已断开设备复用名称。
+
+        CAN ID 已知时只接受精确的 serial+can_id，避免两个不同节点的 UID
+        重复时互相复用名称；CAN ID 未知（例如 USB 侧读不到 ``config.can_id``）
+        时才退回按 UID 的唯一候选。
+        """
+        if serial_number is None:
+            return None
+        exact = self._serial_names.get((serial_number, can_id), ())
+        if len(exact) == 1:
+            return next(iter(exact))
+        if can_id is not None:
+            return None
+        names = set()
+        for (serial, _can_id), entries in self._serial_names.items():
+            if serial == serial_number:
+                names.update(entries)
+        return next(iter(names)) if len(names) == 1 else None
+
+    def _forget_name_keys(self, name):
+        """名称复用到新身份前，清掉该名称下所有已断开的旧身份键。"""
+        for old_key, old_name in list(self._identity_names.items()):
+            if old_name == name:
+                self._identity_names.pop(old_key, None)
+
     def register(self, device):
         with self._lock:
             key = device.identity_key()
+            serial_number = device.read_serial_number()
+            can_id = device.can_node_id()
             name = self._identity_names.get(key)
             if name is not None and name in self.devices:
                 existing = self.devices[name]
@@ -141,10 +202,30 @@ class ShellSession:
                     self._selected_name = name
                     return name, existing, False
             if name is None:
-                name = "m%d" % self._next_index
-                self._next_index += 1
-                self._identity_names[key] = name
+                merged = self._merge_by_serial(device, serial_number, can_id)
+                if merged is not None:
+                    name, existing = merged
+                    self._identity_names[key] = name
+                    self._remember_serial(serial_number, can_id, name)
+                    if existing is not device:
+                        try:
+                            device.close()
+                        except Exception:
+                            pass
+                    self._selected_name = name
+                    return name, existing, False
+                # 同一 serial + can_id 的旧名称只有一个且已断开：跨传输重连仍复用 mN
+                candidate = self._reuse_serial_name(serial_number, can_id)
+                if candidate is not None and candidate not in self.devices:
+                    self._forget_name_keys(candidate)
+                    name = candidate
+                    self._identity_names[key] = name
+                if name is None:
+                    name = "m%d" % self._next_index
+                    self._next_index += 1
+                    self._identity_names[key] = name
             self.devices[name] = device
+            self._remember_serial(serial_number, can_id, name)
             self._selected_name = name
             return name, device, True
 
@@ -255,9 +336,12 @@ def print_device_status(name, device, duplicate=False):
     serial = info.get("serial_number", "unknown")
     serial_text = (_paint(serial, _CYAN) if serial != "unknown"
                    else _paint("unknown", _YELLOW))
+    can_id = info.get("can_id", "unknown")
+    can_id_text = (_paint(str(can_id), _CYAN) if can_id != "unknown"
+                   else _paint("unknown", _YELLOW))
     prefix = "已发现" if duplicate else "已连接"
-    print("%s %s | serial=%s | fw=%s | hw=%s | %s | %d endpoints | CRC 0x%04X"
-          % (_paint("✓ " + prefix, _GREEN), name, serial_text,
+    print("%s %s | serial=%s | can_id=%s | fw=%s | hw=%s | %s | %d endpoints | CRC 0x%04X"
+          % (_paint("✓ " + prefix, _GREEN), name, serial_text, can_id_text,
              _firmware_string(info), _hardware_string(info), device.describe(),
              len(device.descriptor), device.json_crc))
 
