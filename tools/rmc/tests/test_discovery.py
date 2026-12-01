@@ -86,6 +86,29 @@ def test_usb_discovery_skips_already_connected_cdc_port(monkeypatch):
     assert errors == []
 
 
+def test_usb_discovery_skips_active_slcan_channel(monkeypatch):
+    seen_ports = []
+    monkeypatch.setattr(
+        discovery, "_cdc_ports",
+        lambda port=None, vid=None, pid=None: ["COM4", "COM7"])
+    monkeypatch.setattr(
+        discovery, "SerialTransport",
+        lambda port, baud, timeout: _Transport("CDC " + port))
+    monkeypatch.setattr(discovery, "_usb_devices", lambda vid, pid: [])
+    monkeypatch.setattr(discovery, "FibreLink", lambda io: io)
+    monkeypatch.setattr(
+        discovery, "_open_device",
+        lambda link: seen_ports.append(link.describe()) or link.describe())
+
+    devices, errors = discovery.discover_devices(
+        {"timeout": 1.0, "interface": "slcan", "channel": "COM7"},
+        include_can=False, include_usb=True, cdc=True, vendor=False)
+
+    assert devices == ["CDC COM4"]
+    assert seen_ports == devices
+    assert errors == []
+
+
 def test_can_discovery_skips_already_connected_nodes(monkeypatch):
     class Link:
         def __init__(self, node_id):

@@ -18,6 +18,56 @@ _GREEN = "\x1b[32m"
 _CYAN = "\x1b[36m"
 _YELLOW = "\x1b[33m"
 
+
+def _is_benign_secondary_error(error, session):
+    """已连上一台设备时，CDC/USB 的二次探测失败通常不代表链路有问题。"""
+    if not session.snapshot():
+        return False
+    text = error.lower()
+    if error.startswith("CDC ") and (
+            "超时" in error or "timeout" in text
+            or "permissionerror" in text or "拒绝访问" in error):
+        return True
+    if error.startswith("USB vendor") and not getattr(session, "explicit_usb", False):
+        return True
+    return False
+
+
+def _visible_discovery_errors(session, errors):
+    if session.verbose or not session.snapshot():
+        return list(errors)
+    return [e for e in errors if not _is_benign_secondary_error(e, session)]
+
+
+def _short_discovery_error(error):
+    text = error.lower()
+    if error.startswith("CDC "):
+        port = error.split(":", 1)[0]
+        if "超时" in error or "timeout" in text:
+            return port + " 无响应"
+        if "permissionerror" in text or "拒绝访问" in error:
+            return port + " 被占用"
+    if error.startswith("USB vendor"):
+        return "USB vendor 接口不可用"
+    return error.splitlines()[0]
+
+
+def _print_discovery_errors(session, errors, prefix):
+    visible = _visible_discovery_errors(session, errors)
+    if not visible:
+        return
+    if session.verbose or not session.snapshot():
+        for error in visible:
+            print(_paint(prefix + error, _YELLOW))
+        return
+    short = []
+    for error in visible:
+        text = _short_discovery_error(error)
+        if text not in short:
+            short.append(text)
+    print(_paint("其他发现尝试: " + "；".join(short)
+                 + "（不影响已连接设备；详情用 rmc -v）", _CYAN))
+
 HELP_TEXT = """\
 可用对象/函数：
   m0, m1, ...           每台设备的参数树（m0.<TAB> 补全）
@@ -63,6 +113,9 @@ class ShellSession:
             "cdc": True,
             "vendor": True,
         }
+        self.verbose = False
+        self.explicit_port = False
+        self.explicit_usb = False
         if device is not None:
             self.register(device)
 
@@ -219,8 +272,8 @@ def print_banner(session):
     else:
         print("未连接设备。可用 connect(...) 手动连接，或先检查 CAN/USB 设备。")
         print("输入 help() 查看用法，exit 退出。")
-    for error in session.discovery_errors:
-        print(_paint("发现设备时遇到问题: " + error, _YELLOW))
+    _print_discovery_errors(session, session.discovery_errors,
+                            "发现设备时遇到问题: ")
 
 
 class _NoDevice:
@@ -419,6 +472,10 @@ class ConnectionMonitor:
         self._failures = {}
         self._reported_errors = set()
 
+    def seed_reported(self, errors):
+        """把 banner 已经处理过的发现错误标记为已报告，避免启动后重复打印。"""
+        self._reported_errors.update(errors)
+
     @staticmethod
     def _probe(device):
         names = device.by_name
@@ -474,11 +531,18 @@ class ConnectionMonitor:
             "exclude_nodes": exclude_nodes,
             "include_configured_node": False,
         })
+        # 已经有一条 CAN 连接时，周期性地再探 CDC/vendor 只会产生噪声
+        # （SLCAN 模式 CDC 不响应、vendor 需要 WinUSB），默认不再扫 USB。
+        if (not self.session.explicit_port and not self.session.explicit_usb
+                and any(getattr(device.link, "is_can", False)
+                        for _name, device in devices)):
+            options["include_usb"] = False
         found, errors = discover_devices(self.session.connect_kwargs, **options)
+        visible = _visible_discovery_errors(self.session, errors)
+        new_errors = [e for e in visible if e not in self._reported_errors]
+        self._reported_errors.update(new_errors)
+        _print_discovery_errors(self.session, new_errors, "设备扫描提示: ")
         for error in errors:
-            if error not in self._reported_errors:
-                self._reported_errors.add(error)
-                print(_paint("设备扫描提示: " + error, _YELLOW), flush=True)
             if error.startswith("CAN:") and not any(
                     getattr(device.link, "is_can", False)
                     for _name, device in self.session.snapshot()):
@@ -541,6 +605,7 @@ def launch_shell(session, close_on_exit=True):
     namespace = build_namespace(session, lambda: console.user_ns)
     print_banner(session)
     monitor = ConnectionMonitor(session, lambda: console.user_ns)
+    monitor.seed_reported(session.discovery_errors)
     monitor.start()
     try:
         console(local_ns=namespace, global_ns=namespace)

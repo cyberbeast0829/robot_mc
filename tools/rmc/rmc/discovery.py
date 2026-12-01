@@ -106,6 +106,13 @@ def _discover_usb(kwargs, devices, errors, port=None, cdc=True, vendor=False,
                   exclude_transports=None):
     exclude_transports = set(exclude_transports or ())
     ids = _probe_ids(kwargs)
+    # 已经作为 slcan CAN 通道打开的串口不要当 CDC 再探一次：Windows 会报
+    # PermissionError，用户会误以为 USB 出问题了。
+    avoid_ports = set()
+    if port is None:
+        channel = kwargs.get("channel")
+        if channel and kwargs.get("interface") in (None, "slcan"):
+            avoid_ports.add(str(channel).lower())
     if cdc:
         seen = set()
         for vid, pid in ids:
@@ -113,6 +120,8 @@ def _discover_usb(kwargs, devices, errors, port=None, cdc=True, vendor=False,
                 if device_port in seen:
                     continue
                 seen.add(device_port)
+                if device_port.lower() in avoid_ports:
+                    continue
                 if "CDC " + device_port in exclude_transports:
                     continue
                 try:

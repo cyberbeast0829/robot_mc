@@ -367,19 +367,25 @@ def cmd_shell(args):
     can_manager = CanBusManager()
     explicit_port = bool(_get(args, "port", None))
     explicit_usb = bool(_get(args, "usb", False))
+    explicit_can = bool(_get(args, "channel", None) or _get(args, "interface", None)) \
+        and not (explicit_port or explicit_usb)
+    include_usb = not explicit_can
     devices, errors = discover_devices(
         kwargs, include_can=not (explicit_port or explicit_usb),
-        include_usb=True, port=_get(args, "port", None),
+        include_usb=include_usb, port=_get(args, "port", None),
         cdc=not explicit_usb, vendor=not explicit_port,
         seconds=1.0, can_manager=can_manager)
     session = ShellSession(connect_kwargs=kwargs, can_manager=can_manager)
     session.discovery_errors = errors
     session.discovery_options = {
         "include_can": not (explicit_port or explicit_usb),
-        "include_usb": True,
+        "include_usb": include_usb,
         "cdc": not explicit_usb,
         "vendor": not explicit_port,
     }
+    session.verbose = bool(_get(args, "verbose", 0))
+    session.explicit_port = explicit_port
+    session.explicit_usb = explicit_usb
     for device in devices:
         session.register(device)
     launch_shell(session)

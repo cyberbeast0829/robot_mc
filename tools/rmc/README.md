@@ -203,6 +203,10 @@ rmc bench --channel COM7 --enable --input-mode 5 --can-timeout 300 --save
 
 ## 排障
 
+- **启动时看到 CDC/vendor 发现失败**：已经连上一台设备后，CDC 超时/端口占用和
+  未装 WinUSB 的 vendor 二次发现失败通常是噪声，默认不再逐条打印；`rmc -v` 可看
+  完整错误。显式 `--interface/--channel` 时不会再扫 USB，作为 CAN 通道打开的串口
+  也不会被当 CDC 重复打开。
 - **`rmc --usb` 报“找不到 USB 设备 1209:4342”**：装的是 PyPI 上的旧版 `robotmc
   0.2.0`。1.1.0 固件的 VID/PID 已经是 `0x16D0:0x117E`；安装仓库内的 0.2.1：
   `pip install -e tools/rmc`。MI_02 用 Zadig 绑定 WinUSB/libusb 后即可 `rmc --usb`。

@@ -5,13 +5,36 @@ import pytest
 from fake_device import MemoryLink
 from rmc.device import Device
 from rmc.shell import HELP_TEXT, ShellSession, build_namespace
-from rmc.shell import ConnectionMonitor, print_device_status
+from rmc.shell import ConnectionMonitor, print_device_status, _print_discovery_errors
 
 
 def make_session():
     dev = Device(link=MemoryLink())
     dev.fetch_descriptor()
     return ShellSession(dev, {})
+
+
+def test_secondary_discovery_errors_are_quiet_when_connected(capsys):
+    session = make_session()
+    errors = [
+        "CDC COM12: 等待响应超时",
+        "CDC COM7: could not open port 'COM7': PermissionError(13, '拒绝访问。')",
+        "USB vendor: 无法打开 USB 设备：Operation not supported",
+    ]
+    _print_discovery_errors(session, errors, "发现设备时遇到问题: ")
+    assert capsys.readouterr().out == ""
+
+    session.verbose = True
+    _print_discovery_errors(session, errors, "发现设备时遇到问题: ")
+    out = capsys.readouterr().out
+    assert "COM12" in out and "COM7" in out and "USB vendor" in out
+
+
+def test_secondary_discovery_errors_are_full_without_device(capsys):
+    session = ShellSession(None, {})
+    _print_discovery_errors(session, ["CDC COM12: 等待响应超时"],
+                            "发现设备时遇到问题: ")
+    assert "等待响应超时" in capsys.readouterr().out
 
 
 def test_namespace_contains_helpers():

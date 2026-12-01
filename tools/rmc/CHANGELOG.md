@@ -6,6 +6,9 @@
   序列号由芯片 UID 生成）；发现逻辑同时探测旧的 `0x1209:0x4342`，两种 ID 都能用。
 - 支持固件 `config.usb_proto=1`（SLCAN）模式：CDC 跑 LAWICEL/CANable ASCII；
   `--port` 在该模式下不可用，工具会提示切回 native 或改用 CAN / `--usb`。
+- shell 启动减少误导性警告：显式 `--interface/--channel` 时不再扫 USB；已连接
+  设备后，CDC 超时/端口占用、未装 WinUSB 的 vendor 二次发现失败不再逐条报警，
+  需要完整错误时加 `-v`。主动探测已作为 CAN 通道打开的串口会被跳过。
 
 ## 0.2.0
 
