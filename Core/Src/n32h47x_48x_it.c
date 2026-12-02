@@ -1,7 +1,7 @@
 /* USER CODE BEGIN Header */
 /**
   ******************************************************************************
-  * @file    stm32f4xx_it.c
+  * @file    n32h47x_48x_it.c
   * @brief   Interrupt Service Routines.
   ******************************************************************************
   * @attention
@@ -34,6 +34,7 @@
 #include "adc.h"
 #include "foc.h"
 #include "can.h"
+#include "slcan.h"
 #include "position_sensor.h"
 #include "hw_config.h"
 #include "user_config.h"
@@ -217,10 +218,10 @@ void SysTick_Handler(void)
 }
 
 /******************************************************************************/
-/* STM32F4xx Peripheral Interrupt Handlers                                    */
+/* N32H47x Peripheral Interrupt Handlers                                      */
 /* Add here the Interrupt Handlers for the used peripherals.                  */
 /* For the available peripheral interrupt handler names,                      */
-/* please refer to the startup file (startup_stm32f4xx.s).                    */
+/* please refer to the startup files in Drivers/CMSIS/device/startup.         */
 /******************************************************************************/
 
 /**
@@ -324,13 +325,26 @@ void can_tx_rx(void){
 	/* 25 us 时基：协议模块内部折算出 1 ms（心跳、超时） */
 	can_proto_tick();
 
+	can_frame_t frame;
+	bool slcan = (usb_proto_active() == USB_PROTO_SLCAN);
+
+	/* SLCAN 主机发往本节点的帧：主循环解析后放进注入队列，这里按总线帧
+	 * 同样的上下文送进协议层。legacy 的回给主机的应答用这个标志判定。 */
+	if(slcan){
+		for(uint8_t i = 0; i < 2u; i++){
+			if(!slcan_take_injected(&frame)){break;}
+			slcan_set_injecting_legacy(can_active_prot() == CAN_PROT_LEGACY);
+			can_proto_rx(&frame, true);
+			slcan_set_injecting_legacy(false);
+		}
+	}
+
 	/* 每个控制周期最多取两帧。总线上最多约 2 帧/ms，处理速度远高于此；
 	 * 限制数量是为了不让大量参数帧挤占 FOC 的 25 us 时隙。 */
-	can_frame_t frame;
 	for(uint8_t i = 0; i < 2u; i++){
 		if(!can_rx_fetch(&frame)){break;}
-		GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
-		can_proto_rx(&frame);
+		if(slcan){slcan_on_bus_rx(&frame);}
+		can_proto_rx(&frame, false);
 	}
 }
 

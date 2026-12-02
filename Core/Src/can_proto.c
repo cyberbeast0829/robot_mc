@@ -29,9 +29,19 @@ void can_proto_init(void)
     if (can_active_table->init) { can_active_table->init(); }
 }
 
-void can_proto_rx(const can_frame_t *f)
+void can_proto_rx(const can_frame_t *f, bool from_bridge)
 {
-    if (can_active_table->rx) { can_active_table->rx(f); }
+    if (can_active_table->rx) { can_active_table->rx(f, from_bridge); }
+}
+
+bool can_proto_is_for_me(const can_frame_t *f)
+{
+    return can_active_table->is_for_me ? can_active_table->is_for_me(f) : false;
+}
+
+bool can_proto_is_broadcast(const can_frame_t *f)
+{
+    return can_active_table->is_broadcast ? can_active_table->is_broadcast(f) : false;
 }
 
 void can_proto_tick(void)

@@ -1,26 +1,7 @@
-/* USER CODE BEGIN Header */
-/**
-  ******************************************************************************
-  * @file           : main.c
-  * @brief          : Main program body
-  ******************************************************************************
-  * @attention
-  *
-  * <h2><center>&copy; Copyright (c) 2020 STMicroelectronics.
-  * All rights reserved.</center></h2>
-  *
-  * This software component is licensed by ST under BSD 3-Clause license,
-  * the "License"; You may not use this file except in compliance with the
-  * License. You may obtain a copy of the License at:
-  *                        opensource.org/licenses/BSD-3-Clause
-  *
-  ******************************************************************************
-  */
-
-
 /// high-bandwidth 3-phase motor control for robots
 /// Written by Ben Katz, with much inspiration from Bayley Wang, Nick Kirkby, Shane Colton, David Otten, and others
 /// Hardware documentation can be found at build-its.blogspot.com
+/// N32H473CE port and subsequent modifications: CyberBeast (北京守护兽科技有限公司), MIT licensed (see LICENSE)
 
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
@@ -56,6 +37,7 @@
 #include "endpoint_serial.h"
 #include "endpoint_usb.h"
 #include "prefs_defs.h"
+#include "slcan.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -70,7 +52,8 @@
 /* Private macro -------------------------------------------------------------*/
 /* USER CODE BEGIN PM */
 
-/* VERSION_NUM moved to main.h so can_read_variable() can report it over CAN */
+/* 版本号（FW_VERSION_MAJOR/MINOR/REVISION/UNRELEASED）在 main.h，因为
+ * can_read_variable()、endpoint 生成代码和 CYBERBEAST 的设备信息帧都要用 */
 
 
 /* USER CODE END PM */
@@ -79,10 +62,34 @@
 
 /* USER CODE BEGIN PV */
 
-/* Flash Registers */
-float __float_reg[64];
+/* Flash Registers
+ * ⚠ 数组大小是**硬边界**：user_config.h 里的 __float_reg[N] 一旦越过数组边界就是
+ * 越界写（编译器不报错，读出来是相邻内存的 0，表现为"参数永远写不进去"）。
+ * 新增参数时要么用空闲下标，要么同时把这里加大。 */
+float __float_reg[80];
 int __int_reg[256];
+/* 布尔/标志类配置（见 user_config.h 的说明：TLV 里 bool 记录是 1 字节） */
+uint8_t pre_calibrated_flag = 0;
+uint8_t fet_temp_en_flag = 0;
+uint8_t mot_temp_en_flag = 0;
+uint8_t vel_limit_en_flag = 1;			// config.enable_vel_limit 默认 true：与改动前行为一致
+uint8_t torque_vel_lim_en_flag = 0;		// config.enable_torque_vel_lim 默认 false
+uint8_t gear_ref_valid_flag = 0;		// 双编参考未建立（跑一次 action.gear_capture 才置 1）
+uint8_t gear_sec_reversed_flag = 0;		// 副编码器读数方向（1 = 随正转变小，解算前镜像）
+uint8_t cogging_en_flag = 0;			// config.cogging_en：默认关（标定成功后再打开）
+uint8_t cogging_valid_flag = 0;			// config.cogging_valid：表有效（标定成功才置 1）
+uint8_t vel_sched_en_flag = 1;			// config.vel_sched_en：测速滞后大时自动降速度环带宽（默认开）
+uint8_t mtpa_en_flag = 0;				// config.enable_mtpa：默认关（SPM 电机没有收益）
 PreferenceWriter prefs;
+
+/* config.usb_proto 的开机锁存值。默认 SLCAN，config_apply_limits() 之后才更新；
+ * 这样启动早期的 myprintf（配置加载之前）也不会误写 USB。 */
+static uint8_t usb_proto_running = USB_PROTO_SLCAN;
+
+uint8_t usb_proto_active(void)
+{
+	return usb_proto_running;
+}
 
 /* Structs for control, etc */
 
@@ -90,6 +97,7 @@ ControllerStruct controller;
 ObserverStruct observer;
 FSMStruct state;
 EncoderStruct comm_encoder;
+SecEncoderStruct sec_encoder;
 CalStruct comm_encoder_cal;
 CANTxMessage can_tx;
 
@@ -217,7 +225,7 @@ static void Jump_To_BOOT(void)
     /* clean up ICache*/
     FLASH_iCacheCmd(DISABLE);
     FLASH_iCacheRST();
-    
+
     /* Get BOOT Version */
     Get_NVR(0x1FFF37A8,value1,value2);
     
@@ -236,7 +244,12 @@ static void Jump_To_BOOT(void)
     }
     /* Disable all interrupt */
     __disable_irq();
-    
+
+    /* 顺序说明（2026-11-13 台架排查 DFU）：原来是先 __enable_irq() 再切 VTOR，
+     * 那期间任何一拍挂起的中断都会按 App 的向量表分发；现在先切 VTOR 再开中断。
+     * 注意：这只是顺序上的健壮性，**没有**解决"App 装在 OpenBootloader 后面时
+     * enter_dfu_mode 停在 ROM DFU"的问题（实测仍然进了就弹回，见 docs/DEV.md）。*/
+
     /* Config IWDG */
     IWDG_ReloadKey();
     IWDG_WriteConfig(IWDG_WRITE_DISABLE);
@@ -247,15 +260,18 @@ static void Jump_To_BOOT(void)
     
     /* Set JumpBoot addr */
     pFunction JumpBoot = (pFunction)BootAddr;
-    
+
+    /* Initialize vector table BEFORE enabling interrupts, so a pending exception
+     * can never be taken with the App's vector table */
+    SCB->VTOR = SRAM_VECTOR_ADDR;
+    __DSB();
+    __ISB();
+
     /* Initalize Stack Pointer */
     __set_MSP(SPAddr);
-    
+
     /* Enable interrupt */
     __enable_irq();
-    
-    /* Initialize vector table */
-    SCB->VTOR = SRAM_VECTOR_ADDR;
 
     /* Jump to BOOT */
     JumpBoot();
@@ -361,7 +377,7 @@ void isr_timing_init(void){
 	 * AR*(REPCNT+1) = 6000 cycles.  ATIM1 is clocked from SYSCLK and the DWT from
 	 * HCLK, both 240 MHz here, so the two cycle counts compare directly */
 	isr_timing.isr_period = ATIM1->AR*(ATIM1->REPCNT + 1u);
-	isr_timing.period_last = DWT_CYCCNT;
+	isr_timing.period_ref = DWT_CYCCNT;
 	isr_timing.reset_req = 1;		// start the statistics on the first cycle
 }
 
@@ -403,7 +419,6 @@ int main(void)
   MX_ADC1_Init();
   MX_ADC2_Init();
   MX_ADC3_Init();
-  MX_USB_Init();
   /* USER CODE BEGIN 2 */
 
   /* Start the watchdog early, so a hang anywhere - including during the rest of
@@ -419,7 +434,13 @@ int main(void)
   preference_writer_load(&prefs);
   config_apply_limits();
 
-  myprintf("\r\nFirmware Version Number: %.2f\r\n", VERSION_NUM);
+  /* USB 在配置加载之后才拉高：usb_proto 从第一次枚举就生效，SLCAN 模式下
+   * 启动横幅/菜单直接走 USART3，不会污染 CANable 的 CDC 流。 */
+  usb_proto_running = (USB_PROTO == USB_PROTO_SLCAN) ? USB_PROTO_SLCAN : USB_PROTO_NATIVE;
+  slcan_init();
+  MX_USB_Init();
+
+  myprintf("\r\nFirmware Version Number: %u.%u.%u%s\r\n", FW_VERSION_MAJOR, FW_VERSION_MINOR, FW_VERSION_REVISION, FW_VERSION_UNRELEASED ? "-unreleased" : "");
   if(watchdog_reset_flag){
 	  myprintf("!!! Last reset was caused by the watchdog - the control loop had stopped running !!!\r\n");
   }
@@ -439,10 +460,33 @@ int main(void)
   else{memset(&comm_encoder.offset_lut, 0, sizeof(comm_encoder.offset_lut));}
   ps_warmup(&comm_encoder, 100);			// clear the noisy data when the encoder first turns on
 
+  /* 齿轮式双编：用副编码器把转子"第几圈"解出来，恢复断电前的输出轴位置。
+   * 必须在控制中断使能（下面的 TIM_ConfigInt）之前做 —— 这条路要和 40 kHz
+   * 中断抢 SPI1/DMA2。先探一次副编码器，没做过 action.gear_capture
+   * （GEAR_REF_VALID = 0）时什么也不恢复，行为与改动前完全一致 */
+  {
+	  int gear_present = ps_sec_probe();
+	  int gear_rc = ps_dual_gear_restore(&comm_encoder);
+	  if(gear_rc == 0){
+		  myprintf("Gear encoder: restored multiturn position %.3f turns (teeth %d/%d)\r\n",
+				   (double)sec_encoder.abs_turns, (int)GEAR_TEETH_FIRST, (int)GEAR_TEETH_SEC);
+	  }
+	  else if(gear_rc < 0){
+		  myprintf("!!! Gear encoder: position restore failed (%d) - starting from 0 !!!\r\n", gear_rc);
+	  }
+	  else if(!gear_present){
+		  myprintf("Gear encoder: no second encoder - output position memory stays off\r\n");
+	  }
+  }
+
   //for(int i = 0; i<128; i++){myprintf("%d\r\n", comm_encoder.offset_lut[i]);}
 
-	/* ATIM1 is already running.  Keep both groups untriggered until all
-	 * calibrations finish; ADC1/3 never need regular conversions. */
+	/* ATIM1 is already running.  Keep both groups untriggered while the ADCs
+	 * are calibrated; the triggers are restored after start_general_purpose_adc().
+	 * ADC1 only uses the injected group, ADC2's regular group is MOS_TEMP and
+	 * ADC3's regular group is VBUS + MOT_TEMP - so BOTH of those regular groups
+	 * must be restored, or their DMA channels never finish a transfer and
+	 * adc_measurements_[] stays 0 (see the note below). */
 	ADC_ConfigExternalTrigRegularConv(ADC1, ADC_EXT_TRIG_REG_CONV_SOFTWARE);
 	ADC_ConfigExternalTrigRegularConv(ADC2, ADC_EXT_TRIG_REG_CONV_SOFTWARE);
 	ADC_ConfigExternalTrigRegularConv(ADC3, ADC_EXT_TRIG_REG_CONV_SOFTWARE);
@@ -461,7 +505,8 @@ int main(void)
 	while(ADC_GetFlagStatus(ADC2, ADC_FLAG_RDY) == RESET){;}
 	ADC_CalibrationOperation(ADC2, ADC_CALIBRATION_SINGLE_MODE);
 	while(ADC2->CTRL2 & ADC_CTRL2_ENCAL){;}
-	/* ADC2 also measures single-ended VBUS/temperatures in its regular group. */
+	/* ADC2's regular group is MOS_TEMP (PA7 / CH2), ADC3's is VBUS (PE7 / CH4)
+	 * and MOT_TEMP (PE8 / CH6). */
 	ADC_CalibrationOperation(ADC2, ADC_CALIBRATION_DIFF_MODE);
 	while(ADC2->CTRL2 & ADC_CTRL2_ENCAL){;}
 	ADC_SetDMATransferMode(ADC2, ADC_MULTI_REG_DMA_EACH_ADC);
@@ -475,7 +520,15 @@ int main(void)
 	ADC_ConfigExternalTrigInjectedConv(ADC1, ADC_EXT_TRIG_INJ_CONV_ATIM1_TRGO);
 	ADC_ConfigExternalTrigInjectedConv(ADC2, ADC_EXT_TRIG_INJ_CONV_ATIM1_TRGO);
 	ADC_ConfigExternalTrigInjectedConv(ADC3, ADC_EXT_TRIG_INJ_CONV_ATIM1_TRGO);
+	/* Both regular groups are trigger-driven now (ADC2 = MOS_TEMP,
+	 * ADC3 = VBUS/MOT_TEMP).  ADC3 used to be left on the software trigger set
+	 * above and nothing ever software-started it, so VBUS never converted:
+	 * adc_measurements_[0] stayed 0 -> v_bus = 0 -> v_max = 0 -> svm() clamped
+	 * every duty cycle to the midpoint, i.e. no voltage at all.  The motor then
+	 * does not turn in open loop and calibration reports "measured 0 pole
+	 * pairs". */
 	ADC_ConfigExternalTrigRegularConv(ADC2, ADC_EXT_TRIG_REG_CONV_ATIM1_TRGO);
+	ADC_ConfigExternalTrigRegularConv(ADC3, ADC_EXT_TRIG_REG_CONV_ATIM1_TRGO);
 
   /* Turn on PWM */
   ATIM1->CCDAT1 = ATIM1->AR / 2;
@@ -495,28 +548,8 @@ int main(void)
   controller.dtc_w = 0.0f;
   set_dtc(&controller);				// command all phases low before the gate driver wakes up
 
-  /* DRV8323 setup */
-  // GPIO_WriteBits(DRV_CS, Bit_SET ); 	// CS high
-  // GPIO_WriteBits(ENABLE_PIN, Bit_SET );
-  // HAL_Delay(1);
-  //drv_calibrate(drv);
-  // HAL_Delay(1);
-  // drv_write_DCR(drv, 0x0, DIS_GDF_EN, 0x0, PWM_MODE_3X, 0x0, 0x0, 0x0, 0x0, 0x1);
-  // HAL_Delay(1);
-  // int CSA_GAIN;
-  // if(I_MAX <= 40.0f){CSA_GAIN = CSA_GAIN_40;}	// Up to 40A use 40X amplifier gain
-  // else{CSA_GAIN = CSA_GAIN_20;}					// From 40-60A use 20X amplifier gain.  (Make this generic in the future)
-  // drv_write_CSACR(drv, 0x0, 0x1, 0x0, CSA_GAIN_40, 0x0, 0x1, 0x1, 0x1, SEN_LVL_0_25);
-  // HAL_Delay(1);
-  // drv_write_CSACR(drv, 0x0, 0x1, 0x0, CSA_GAIN, 0x1, 0x0, 0x0, 0x0, SEN_LVL_0_25);
-  // HAL_Delay(1);
   zero_current(&controller);
-  // HAL_Delay(1);
-  // drv_write_OCPCR(drv, TRETRY_50US, DEADTIME_50NS, OCP_RETRY, OCP_DEG_8US, VDS_LVL_0_45);
-  // HAL_Delay(1);
-  // drv_disable_gd(drv);
-  // HAL_Delay(1);
-  //drv_enable_gd(drv);   */
+
   controller.gate_drive_enabled = 0;
   myprintf("ADC OFFSETS: A %d  B %d  C %d    VBUS: %.1f V\r\n", controller.adc_a_offset, controller.adc_b_offset, controller.adc_c_offset, controller.v_bus);
 
@@ -571,10 +604,13 @@ int main(void)
 	   * CDC 上是 0xAA 帧，vendor interface 上一个 USB 包就是一帧 */
 	  endpoint_serial_poll();
 	  endpoint_usb_poll();
+	  /* SLCAN 模式下的 CDC 收/发；native 模式下直接返回 */
+	  slcan_poll();
 
-      /* CAN 协议的慢活（目前是 CYBERBEAST 的 JSON 描述符流式发送）。
-       * 收帧和心跳仍在 40 kHz 控制中断里 */
-      can_proto_poll();
+    /* CAN 协议的慢活（目前是 CYBERBEAST 的 JSON 描述符流式发送）。
+      * 收帧和心跳仍在 40 kHz 控制中断里 */
+    can_proto_poll();
+    
 	  run_fsm_slow(&state);
     /* USER CODE END WHILE */
 		// myprintf("ADC OFFSETS: A %d  B %d  C %d    VBUS: %.1f V\r\n", controller.adc_a_offset, controller.adc_b_offset, controller.adc_c_offset, controller.v_bus);
@@ -589,10 +625,16 @@ static uint8_t usb_rx_buffer[64];
 void usb_rx_process_packet(uint16_t bufaddr, uint32_t len, uint8_t endpoint_pair) {
   USB_CopyPMAToUserBuf(usb_rx_buffer, bufaddr, len);
   for (uint8_t i = 0; i < len; i++) {
-    /* 二进制 endpoint 帧和 ASCII 菜单共用同一条 CDC 数据流：feed() 吃掉
-     * 属于帧的字节，剩下的才是菜单输入 */
-    if (!endpoint_serial_feed(usb_rx_buffer[i])) {
-      update_fsm(&state, (char)usb_rx_buffer[i]);
+    if (usb_proto_running == USB_PROTO_SLCAN) {
+      /* SLCAN 模式下 CDC 只跑 ASCII 命令；解析在主循环，中断里只入环 */
+      slcan_usb_rx_byte(usb_rx_buffer[i]);
+    }
+    else {
+      /* 二进制 endpoint 帧和 ASCII 菜单共用同一条 CDC 数据流：feed() 吃掉
+       * 属于帧的字节，剩下的才是菜单输入 */
+      if (!endpoint_serial_feed(usb_rx_buffer[i])) {
+        update_fsm(&state, (char)usb_rx_buffer[i]);
+      }
     }
   }
   USB_Receive_DATA(endpoint_pair);
@@ -612,10 +654,24 @@ void usb_rx_process_packet(uint16_t bufaddr, uint32_t len, uint8_t endpoint_pair
 
 char printf_buf[256];
 
+static void usart3_write_raw(const uint8_t *buf, uint32_t len)
+{
+  for (uint32_t i = 0; i < len; i++) {
+    USART_SendData(USART3, buf[i]);
+    while (USART_GetFlagStatus(USART3, USART_FLAG_TXC) == RESET);
+  }
+}
+
 /* 原始字节输出：USB CDC 已配置时走 USB，否则轮询 USART3。
- * myprintf() 和 endpoint 应答共用这一条路径。只能在主循环调用。 */
+ * myprintf() 和 endpoint 应答共用这一条路径。只能在主循环调用。
+ * SLCAN 模式下 CDC 被 CANable 占用，所有 ASCII 输出（启动横幅、菜单、调试）
+ * 一律走 USART3 —— 混进 python-can 的 slcan 解析器会让它抛异常。 */
 void console_write_raw(const uint8_t *buf, uint32_t len)
 {
+  if (usb_proto_running == USB_PROTO_SLCAN) {
+    usart3_write_raw(buf, len);
+    return;
+  }
   if (bDeviceState == CONFIGURED) {
     uint8_t *send_ptr = (uint8_t *)buf;
     while (len > 0) {
@@ -636,10 +692,7 @@ void console_write_raw(const uint8_t *buf, uint32_t len)
     }
     packet_sent = false;
   } else {
-    for (uint32_t i = 0; i < len; i++) {
-      USART_SendData(USART3, buf[i]);
-      while (USART_GetFlagStatus(USART3, USART_FLAG_TXC) == RESET);
-    }
+    usart3_write_raw(buf, len);
   }
 }
 
@@ -650,6 +703,20 @@ void myprintf(const char *fmt, ...)
   vsnprintf(printf_buf, sizeof(printf_buf), fmt, args);
   va_end(args);
   console_write_raw((const uint8_t *)printf_buf, (uint32_t)strlen(printf_buf));
+}
+
+uint64_t board_serial_number(void)
+{
+	/* 芯片 96 位唯一 ID 的低 64 位。用 SDK 的 GetUID() 而不是直接读地址：
+	 * 它会处理两种 UID 基址（老片 0x1FFFF270 / 新片 0x1FFFC760），直接读会
+	 * 在部分批次上拿到 0xFFFFFFFF。返回的 12 字节是小端序，前 8 字节就是
+	 * 低 64 位；96 位 ID 的低 64 位已经足够区分器件，ODrive 的 serial_number
+	 * 也是 64 位。 */
+	uint8_t uid[12];
+	uint64_t v = 0;
+	GetUID(uid);
+	for (int i = 7; i >= 0; i--) { v = (v << 8) | (uint64_t)uid[i]; }
+	return v;
 }
 
 /**

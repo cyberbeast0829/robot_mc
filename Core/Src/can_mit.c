@@ -18,15 +18,29 @@
 
 extern uint32_t _reboot_cookie;
 
-static void can_mit_rx(const can_frame_t *f)
+static bool can_mit_is_for_me(const can_frame_t *f)
 {
+    return !f->is_remote
+        && (f->id_type == FDCAN_STANDARD_ID)
+        && ((f->id & 0x7Fu) == ((uint32_t)CAN_ID & 0x7Fu));
+}
+
+static void can_mit_rx(const can_frame_t *f, bool from_bridge)
+{
+    (void)from_bridge;
+
     /* 旧协议只走 11-bit 标准帧；CYBERBEAST 的扩展帧即使被同一过滤器收进来，
      * 也由协议层各自丢弃 */
     if (f->id_type != FDCAN_STANDARD_ID) { return; }
+    if (f->is_remote) { return; }
+
+    /* SLCAN 模式下硬件接受全部标准帧；这里必须自己按节点号过滤，否则别的节点
+     * 的 opcode 7 帧会被当成 MOTOR_CMD。native 模式下硬件已经过滤过一次，
+     * 这个比较只是一条指令。 */
+    if ((f->id & 0x7Fu) != ((uint32_t)CAN_ID & 0x7Fu)) { return; }
 
     /* The 11-bit CAN ID is (opcode << 7) | node_id - see the table in can.h.
-     * The hardware filter only accepts this node's ID, so just dispatch on
-     * the opcode.  Malformed frames (wrong length, NaN floats) are ignored */
+     * Malformed frames (wrong length, NaN floats) are ignored */
     uint32_t opcode = CAN_OPCODE(f->id);
     uint32_t dlc = f->len;
     int send_telemetry_reply = 0;
@@ -36,9 +50,12 @@ static void can_mit_rx(const can_frame_t *f)
 
     case CAN_OP_LEGACY:
         if (dlc == 8) {
-            /* Legacy protocol: all 8-byte frames.  Reply with the packed telemetry */
+            /* 转矩估计用 kt_eff（含 MTPA 的磁阻分量）；MTPA 关时等于 KT。
+             * 12 位位域的范围仍是 I_MAX*KT*GR（pack_reply 里），那是**线上常量**，
+             * 不能跟着 kt_eff 变 —— 凸极很强的电机在满力矩时这个老协议的字段会饱和，
+             * 要精确读数请用 endpoint 的 telemetry.torque */
             pack_reply(&can_tx, CAN_ID, comm_encoder.angle_multiturn / GR, comm_encoder.velocity / GR,
-                       controller.i_q_filt * KT * GR, controller.v_bus_filt);
+                       controller.i_q_filt * controller.kt_eff * GR, controller.v_bus_filt);
             can_send_legacy(&can_tx);
 
             /* Check for special Commands: bytes 0-6 all 0xFF, command in byte 7 */
@@ -71,7 +88,9 @@ static void can_mit_rx(const can_frame_t *f)
 
     case CAN_OP_SET_PV:
         if ((dlc == 8) && can_unpack_two_floats(f, &f_a, &f_b)) {
-            controller.p_des = fast_fmaxf(fast_fminf(f_a, P_MAX), P_MIN);
+            /* 软限位规则见 foc.h/foc.c 的 pos_cmd_limit()：界内钳到限位，
+             * 界外放宽到当前位置（只能往界内给目标） */
+            controller.p_des = pos_cmd_limit(f_a);
             controller.v_des = fast_fmaxf(fast_fminf(f_b, V_MAX), V_MIN);
             controller.timeout = 0;
             send_telemetry_reply = 1;
@@ -91,7 +110,7 @@ static void can_mit_rx(const can_frame_t *f)
         if (dlc == 4) {
             memcpy(&f_a, &f->data[0], sizeof(float));
             if (!isnan(f_a)) {
-                controller.t_ff = fast_fmaxf(fast_fminf(f_a, I_MAX * KT * GR), -I_MAX * KT * GR);
+                controller.t_ff = fast_fmaxf(fast_fminf(f_a, TORQUE_FS), -TORQUE_FS);
                 controller.timeout = 0;
                 send_telemetry_reply = 1;
             }
@@ -143,6 +162,8 @@ const can_protocol_t can_proto_legacy = {
     .id = CAN_PROT_LEGACY,
     .init = NULL,
     .rx = can_mit_rx,
+    .is_for_me = can_mit_is_for_me,
+    .is_broadcast = NULL,
     .tick_1ms = NULL,
     .poll = NULL,
 };

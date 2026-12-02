@@ -1,4 +1,4 @@
-/*
+﻿/*
  * test_motion_law.c
  *
  * 速度环 / 位置环纯数学部分的 host 侧回归测试（不需要目标板）。
@@ -16,6 +16,7 @@
 
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 #include <math.h>
 
 #include "motion_law.h"
@@ -271,16 +272,16 @@ static void test_tune_gains(void)
     CHECK(ml_tune_gains(j, kt, gr, 450.0f, 1.0f, &vg, &vig, &pg) == 1);
     CHECK_NEAR(vg, j * 450.0f / (kt * gr), 1e-6f);          /* ≈ 1.05 A/(rad/s) */
     CHECK_NEAR(vig, vg * 18.0f, vg * 1e-5f);                /* ω_i = 450/25 = 18 */
-    CHECK_NEAR(pg, 22.5f, 1e-6f);                           /* ω_c/20 */
+    CHECK_NEAR(pg, 15.0f, 1e-6f);                           /* ω_c/30（台架实测 22.5 会过冲） */
 
     /* 积分拐点夹在 [5, 30] rad/s：ω_c 很小时不跟着掉，很大时不跟着涨 */
     float vg4 = 0.0f, vig4 = 0.0f, pg4 = 0.0f;
     CHECK(ml_tune_gains(j, kt, gr, 50.0f, 1.0f, &vg4, &vig4, &pg4) == 1);
     CHECK_NEAR(vig4, vg4 * 5.0f, vg4 * 1e-5f);
-    CHECK_NEAR(pg4, 2.5f, 1e-6f);
+    CHECK_NEAR(pg4, 1.6666666f, 1e-4f);
     CHECK(ml_tune_gains(j, kt, gr, 1200.0f, 1.0f, &vg4, &vig4, &pg4) == 1);
     CHECK_NEAR(vig4, vg4 * 30.0f, vg4 * 1e-5f);
-    CHECK_NEAR(pg4, 60.0f, 1e-6f);
+    CHECK_NEAR(pg4, 40.0f, 1e-6f);
 
     /* margin 只放大速度环，位置环不受影响 */
     float vg2 = 0.0f, vig2 = 0.0f, pg2 = 0.0f;
@@ -301,6 +302,398 @@ static void test_tune_gains(void)
     CHECK(ml_tune_gains(j, kt, gr, 0.0f, 1.0f, &vg, &vig, &pg) == 0);
 }
 
+/* ---- 输入整形：加速/减速分开的斜率限制 ---- */
+static void test_slew2(void)
+{
+    /* 加速用 accel：0 → 1，accel 1000、dt 25 us ⇒ 每拍 0.025 */
+    CHECK_NEAR(ml_slew2(0.0f, 1.0f, 1000.0f, 100.0f, DT25), 0.025f, 1e-6f);
+
+    /* 减速用 decel：1 → 0（目标为 0 也算减速），同号收缩 ⇒ 每拍 0.0025 */
+    CHECK_NEAR(ml_slew2(1.0f, 0.0f, 1000.0f, 100.0f, DT25), 0.9975f, 1e-6f);
+    /* 同号收缩同样走 decel */
+    CHECK_NEAR(ml_slew2(1.0f, 0.2f, 1000.0f, 100.0f, DT25), 0.9975f, 1e-6f);
+
+    /* 反向（目标与当前异号）算加速，不受 decel 限制 */
+    CHECK_NEAR(ml_slew2(-1.0f, 1.0f, 1000.0f, 100.0f, DT25), -0.975f, 1e-6f);
+
+    /* |target| > |current| 且同号 → 加速 */
+    CHECK_NEAR(ml_slew2(0.5f, 1.0f, 1000.0f, 100.0f, DT25), 0.525f, 1e-6f);
+
+    /* decel = 0 ⇒ 退回 accel（老参数含义不变） */
+    CHECK_NEAR(ml_slew2(1.0f, 0.0f, 1000.0f, 0.0f, DT25), 0.975f, 1e-6f);
+
+    /* NaN 目标保持当前值 */
+    CHECK_NEAR(ml_slew2(0.5f, NAN, 1000.0f, 100.0f, DT25), 0.5f, 0.0f);
+}
+
+/* ---- TRAP_TRAJ：规划与求值 ---- */
+static void test_trap_plan_eval(void)
+{
+    ml_trap_t tr;
+    float p, v, a;
+
+    /* 长行程（梯形）：0 → 10 rad，vmax 5，a = d = 10
+     * 加速 0.5 s 走 1.25 rad，减速同样，匀速 7.5 rad / 5 = 1.5 s */
+    memset(&tr, 0, sizeof(tr));
+    CHECK(ml_trap_plan(&tr, 10.0f, 0.0f, 0.0f, 5.0f, 10.0f, 10.0f) == 1);
+    CHECK_NEAR(tr.ta, 0.5f, 1e-4f);
+    CHECK_NEAR(tr.tv, 1.5f, 1e-4f);
+    CHECK_NEAR(tr.td, 0.5f, 1e-4f);
+    CHECK_NEAR(tr.tf, 2.5f, 1e-4f);
+
+    ml_trap_eval(&tr, 0.0f, &p, &v, &a);
+    CHECK_NEAR(p, 0.0f, 1e-5f);
+    CHECK_NEAR(a, 10.0f, 1e-5f);
+    ml_trap_eval(&tr, 0.5f, &p, &v, &a);       /* 加速段结束：1.25 rad, 5 rad/s */
+    CHECK_NEAR(p, 1.25f, 1e-4f);
+    CHECK_NEAR(v, 5.0f, 1e-4f);
+    ml_trap_eval(&tr, 1.0f, &p, &v, &a);       /* 匀速中：5.0 + 5*0.5 = 3.75 */
+    CHECK_NEAR(p, 3.75f, 1e-4f);
+    CHECK_NEAR(v, 5.0f, 1e-4f);
+    CHECK_NEAR(a, 0.0f, 1e-6f);
+    ml_trap_eval(&tr, 2.5f, &p, &v, &a);       /* 结束 */
+    CHECK_NEAR(p, 10.0f, 1e-4f);
+    CHECK_NEAR(v, 0.0f, 1e-6f);
+
+    /* 短行程：0 → 0.5 rad 到不了 5 rad/s ⇒ 三角形，没有匀速段 */
+    memset(&tr, 0, sizeof(tr));
+    CHECK(ml_trap_plan(&tr, 0.5f, 0.0f, 0.0f, 5.0f, 10.0f, 10.0f) == 1);
+    CHECK_NEAR(tr.tv, 0.0f, 0.0f);
+    CHECK(tr.vr < 5.0f && tr.vr > 0.0f);
+    ml_trap_eval(&tr, tr.tf, &p, &v, &a);
+    CHECK_NEAR(p, 0.5f, 1e-4f);
+    CHECK_NEAR(v, 0.0f, 1e-5f);
+
+    /* 反向同样对称 */
+    memset(&tr, 0, sizeof(tr));
+    CHECK(ml_trap_plan(&tr, -10.0f, 0.0f, 0.0f, 5.0f, 10.0f, 10.0f) == 1);
+    ml_trap_eval(&tr, tr.tf, &p, &v, &a);
+    CHECK_NEAR(p, -10.0f, 1e-4f);
+    CHECK_NEAR(v, 0.0f, 1e-5f);
+
+    /* 起始速度已高于巡航速度：先减速（运动方向为负，所以要正的加速度） */
+    memset(&tr, 0, sizeof(tr));
+    CHECK(ml_trap_plan(&tr, 0.0f, 10.0f, -5.0f, 2.0f, 10.0f, 10.0f) == 1);
+    CHECK(tr.ar > 0.0f);
+    ml_trap_eval(&tr, tr.tf, &p, &v, &a);
+    CHECK_NEAR(p, 0.0f, 1e-4f);
+    CHECK_NEAR(v, 0.0f, 1e-5f);
+
+    /* 非法限值一律拒绝 */
+    memset(&tr, 0, sizeof(tr));
+    CHECK(ml_trap_plan(&tr, 1.0f, 0.0f, 0.0f, 0.0f, 10.0f, 10.0f) == 0);
+    CHECK(ml_trap_plan(&tr, 1.0f, 0.0f, 0.0f, 5.0f, 0.0f, 10.0f) == 0);
+    CHECK(ml_trap_plan(&tr, 1.0f, 0.0f, 0.0f, 5.0f, 10.0f, 0.0f) == 0);
+}
+
+/* ---- TRAP_TRAJ：按拍推进 ---- */
+static void test_trap_step(void)
+{
+    ml_trap_t tr;
+    float p = 0.0f, v = 0.0f;
+    const float dt = 1.0f / 4000.0f;
+    int steps = 0;
+    int moving = 1;
+    float vmax_seen = 0.0f;
+
+    memset(&tr, 0, sizeof(tr));
+    /* 0 → 2 rad，1 rad/s 巡航，10 rad/s² 加减速：约 2.1 s */
+    while (moving && (steps < 40000)) {
+        moving = ml_trap_step(&tr, dt, 2.0f, 1.0f, 10.0f, 10.0f, &p, &v);
+        if (fabsf(v) > vmax_seen) { vmax_seen = fabsf(v); }
+        steps++;
+    }
+    CHECK_NEAR(p, 2.0f, 1e-5f);                 /* 终点精确 */
+    CHECK_NEAR(v, 0.0f, 1e-6f);
+    CHECK(vmax_seen <= 1.0f + 1e-4f);           /* 不超巡航速度 */
+    CHECK(steps > 8000 && steps < 9000);        /* ≈ 2.1 s * 4000 */
+
+    /* 到位后再调用：停在终点，返回 0，位置不漂 */
+    moving = ml_trap_step(&tr, dt, 2.0f, 1.0f, 10.0f, 10.0f, &p, &v);
+    CHECK(moving == 0);
+    CHECK_NEAR(p, 2.0f, 1e-5f);
+    CHECK_NEAR(tr.t, tr.tf, 0.0f);              /* 时间冻结，不会无限增长 */
+
+    /* 目标中途改变：从当前点续规划，不跳变 */
+    memset(&tr, 0, sizeof(tr));
+    p = 0.0f; v = 0.0f;
+    for (int i = 0; i < 100; i++) { ml_trap_step(&tr, dt, 5.0f, 1.0f, 10.0f, 10.0f, &p, &v); }
+    float p_before = p;
+    CHECK(p > 0.0f && p < 1.0f);
+    ml_trap_step(&tr, dt, -1.0f, 1.0f, 10.0f, 10.0f, &p, &v);   /* 立刻反向 */
+    CHECK_NEAR(p, p_before, 0.02f);             /* 一拍内不跳 */
+    CHECK(tr.xf == -1.0f);
+
+    /* 非法的 vel/accel：退化成直接跟随目标，不卡死 */
+    memset(&tr, 0, sizeof(tr));
+    p = 0.0f; v = 9.0f;
+    moving = ml_trap_step(&tr, dt, 3.0f, 0.0f, 0.0f, 0.0f, &p, &v);
+    CHECK(moving == 0);
+    CHECK_NEAR(p, 3.0f, 0.0f);
+    CHECK_NEAR(v, 0.0f, 0.0f);
+}
+
+/* ---- POS_FILTER：二阶跟踪滤波 ---- */
+static void test_posf(void)
+{
+    ml_posf_t f;
+    float p = 0.0f, v = 0.0f;
+    const float dt = 1.0f / 4000.0f;
+
+    memset(&f, 0, sizeof(f));
+    ml_posf_reset(&f, 0.0f, 0.0f);
+
+    /* 目标阶跃 1 rad：位置单调逼近、速度先升后落、稳态无超调 */
+    float p_prev = 0.0f;
+    int converged = -1;
+    for (int i = 0; i < 20000; i++) {
+        ml_posf_step(&f, 1.0f, 0.0f, 10.0f, dt, &p, &v);
+        CHECK(p >= p_prev - 1e-6f);             /* 临界阻尼不应过冲 */
+        p_prev = p;
+        if ((converged < 0) && (fabsf(p - 1.0f) < 1e-3f)) { converged = i; }
+    }
+    CHECK_NEAR(p, 1.0f, 1e-3f);
+    CHECK_NEAR(v, 0.0f, 1e-3f);
+    CHECK(converged > 0 && converged < 8000);   /* bw = 10 rad/s ⇒ 约 0.5 s 收敛 */
+
+    /* 带宽过大时自动压低增益，不能发散 */
+    memset(&f, 0, sizeof(f));
+    ml_posf_reset(&f, 0.0f, 0.0f);
+    for (int i = 0; i < 20000; i++) { ml_posf_step(&f, 1.0f, 0.0f, 100000.0f, dt, &p, &v); }
+    CHECK(isfinite(p) && fabsf(p - 1.0f) < 0.05f);
+
+    /* NaN 目标：保持当前值 */
+    memset(&f, 0, sizeof(f));
+    ml_posf_reset(&f, 0.25f, 0.0f);
+    ml_posf_step(&f, NAN, 0.0f, 10.0f, dt, &p, &v);
+    CHECK_NEAR(p, 0.25f, 1e-6f);
+}
+
+/* ---- 专用限值与轨迹上限的选择规则 ---- */
+static void test_limits(void)
+{
+    /* ml_limit_or：>0 用覆盖值，0/负数/NaN 都退回 fallback */
+    CHECK_NEAR(ml_limit_or(15.0f, 50.0f), 15.0f, 0.0f);
+    CHECK_NEAR(ml_limit_or(0.0f, 50.0f), 50.0f, 0.0f);
+    CHECK_NEAR(ml_limit_or(-3.0f, 50.0f), 50.0f, 0.0f);
+    CHECK_NEAR(ml_limit_or(NAN, 50.0f), 50.0f, 0.0f);
+
+    /* ml_trap_vel：未配置用运行期限速；配置更严格时取配置；更宽松时仍取运行期 */
+    CHECK_NEAR(ml_trap_vel(0.0f, 65.0f), 65.0f, 0.0f);
+    CHECK_NEAR(ml_trap_vel(5.0f, 65.0f), 5.0f, 0.0f);
+    CHECK_NEAR(ml_trap_vel(100.0f, 65.0f), 65.0f, 0.0f);
+    CHECK_NEAR(ml_trap_vel(-1.0f, 65.0f), 65.0f, 0.0f);
+
+    /* VEL_RAMP 的两种配置：只配 accel/decel（默认）与配了 vel_ramp_rate（对称） */
+    const float dt = 1.0f / 8000.0f;
+    float v = 0.0f;
+    v = ml_slew2(v, 10.0f, ml_limit_or(0.0f, 50.0f), ml_limit_or(0.0f, 50.0f), dt);
+    CHECK_NEAR(v, 50.0f * dt, 1e-6f);                 /* 50 rad/s² */
+    v = 0.0f;
+    v = ml_slew2(v, 10.0f, ml_limit_or(15.0f, 50.0f), ml_limit_or(15.0f, 50.0f), dt);
+    CHECK_NEAR(v, 15.0f * dt, 1e-6f);                 /* 15 rad/s²，加速与减速对称 */
+
+    /* 减速同样走 vel_ramp_rate */
+    v = ml_slew2(1.0f, 0.0f, ml_limit_or(15.0f, 50.0f), ml_limit_or(15.0f, 50.0f), dt);
+    CHECK_NEAR(v, 1.0f - 15.0f * dt, 1e-6f);
+}
+
+/* 自适应窗口最小二乘测速：增量维护的 a/b 必须与直接拟合逐位一致（同一运算
+ * 顺序下），窗口加长/缩短/滑动的每一步都不能破坏它。 */
+/* ????????**??**????????y[0] ??????????
+ * ? ml_ls_slope ????????? */
+static float direct_ls_slope(const int32_t *y, int m, float dt)
+{
+    /* ???p[0] = 0?p[i] = -?_{k<i} y[k] */
+    double si = 0.0, sp = 0.0, sii = 0.0, sip = 0.0;
+    double p = 0.0;
+    for (int i = 0; i < m; i++) {
+        si += i; sp += p; sii += (double)i * i; sip += (double)i * p;
+        p -= (double)y[i];
+    }
+    double den = (double)m * sii - si * si;
+    double slope = ((double)m * sip - si * sp) / den;   /* dp/di?i ??? */
+    return (float)(-slope / dt);                        /* ?? = -dp/dt */
+}
+
+static void test_ls_estimator(void)
+{
+    const float dt = 10.0f * DT25;   /* 10 ? 25 us = 0.25 ms ?? */
+    ml_ls_t s;
+    int32_t ring[16];
+    int head = 0, fill = 0;
+    uint32_t seed = 12345u;
+
+    ml_ls_reset(&s);
+
+    /* 1) ??????? 1 count = 4000 counts/s */
+    for (int i = 0; i < 48; i++) {
+        int32_t y = 1;
+        head = (head + 1) % 16; ring[head] = y;
+        if (fill < 16) fill++;
+        if (fill < 2) continue;
+
+        if (s.m < 2) { ml_ls_slide(&s, y, 0); s.m++; }
+        else if (s.m < fill) { ml_ls_slide(&s, y, ring[(head - s.m + 16) % 16]); }
+        else if (s.m < 15) { ml_ls_slide(&s, y, 0); s.m++; }
+        else { ml_ls_slide(&s, y, ring[(head - s.m + 16) % 16]); }
+        while (s.m < 6 && s.m < fill) { ml_ls_grow(&s, ring[(head - s.m + 16) % 16]); }
+
+        int32_t ref[16];
+        int64_t sa = 0, sb = 0, sc = 0;
+        for (int j = 0; j < s.m; j++) {
+            ref[j] = ring[(head - j + 16) % 16];
+            sa += ref[j]; sb += (int64_t)j * ref[j]; sc += (int64_t)j * j * ref[j];
+        }
+        CHECK(s.a == sa);
+        CHECK(s.b == sb);
+        CHECK(s.c == sc);
+        CHECK_NEAR(ml_ls_slope(&s, dt), direct_ls_slope(ref, s.m, dt),
+                   1e-5f * fabsf(direct_ls_slope(ref, s.m, dt)) + 1e-3f);
+    }
+    CHECK_NEAR(ml_ls_slope(&s, dt), 4000.0f, 0.01f);
+
+    /* 2) ???? + ????????????????????? */
+    int mismatches = 0;
+    for (int i = 0; i < 500; i++) {
+        seed = seed * 1664525u + 1013904223u;
+        int32_t y = (int32_t)((seed >> 16) & 0x7FF) + (int32_t)(i & 7);
+        head = (head + 1) % 16; ring[head] = y;
+        if (fill < 16) fill++;
+
+        if (s.m < 2) { ml_ls_slide(&s, y, 0); s.m++; }
+        else if (s.m < fill) { ml_ls_slide(&s, y, ring[(head - s.m + 16) % 16]); }
+        else if (s.m < 15) { ml_ls_slide(&s, y, 0); s.m++; }
+        else { ml_ls_slide(&s, y, ring[(head - s.m + 16) % 16]); }
+
+        int target = 2 + (int)((seed >> 8) % 11u);
+        if (target > fill) target = fill;
+        if (target > 15) target = 15;
+        while ((s.m > target) && (s.m > 2)) { ml_ls_shrink(&s, ring[(head - s.m + 1 + 16) % 16]); }
+        while ((s.m < target) && (s.m < fill)) { ml_ls_grow(&s, ring[(head - s.m + 16) % 16]); }
+
+        int32_t ref[16];
+        int64_t sa = 0, sb = 0, sc = 0;
+        for (int j = 0; j < s.m; j++) {
+            ref[j] = ring[(head - j + 16) % 16];
+            sa += ref[j]; sb += (int64_t)j * ref[j]; sc += (int64_t)j * j * ref[j];
+        }
+        if ((s.a != sa) || (s.b != sb) || (s.c != sc)) { mismatches++; }
+        if (s.m >= 2) {
+            CHECK_NEAR(ml_ls_slope(&s, dt), direct_ls_slope(ref, s.m, dt),
+                       1e-5f * fabsf(direct_ls_slope(ref, s.m, dt)) + 1.0f);
+        }
+    }
+    CHECK(mismatches == 0);
+
+    /* 3) ?????? -> ????? 0?PLL ????*/
+    ml_ls_reset(&s);
+    fill = 0;
+    head = 0;
+    for (int i = 0; i < 12; i++) {
+        head = (head + 1) % 16;
+        ring[head] = 0;
+        if (fill < 16) fill++;
+        if (fill < 2) continue;
+        if (s.m < 2) { ml_ls_slide(&s, 0, 0); s.m++; }
+        else if (s.m < fill) { ml_ls_slide(&s, 0, ring[(head - s.m + 16) % 16]); }
+        else if (s.m < 15) { ml_ls_slide(&s, 0, 0); s.m++; }
+        else { ml_ls_slide(&s, 0, ring[(head - s.m + 16) % 16]); }
+        while (s.m < 5 && s.m < fill) { ml_ls_grow(&s, ring[(head - s.m + 16) % 16]); }
+    }
+    CHECK_NEAR(ml_ls_slope(&s, dt), 0.0f, 0.0f);
+
+    /* 4) ???????????????????? [2, m_max] */
+    CHECK_NEAR((float)ml_ls_window(1.0e6f, dt, 1.36f, 0.004f, 512), 2.0f, 1.0f);
+    CHECK(ml_ls_window(1.0e4f, dt, 1.36f, 0.004f, 512) > 40);
+    CHECK(ml_ls_window(1.0e4f, dt, 1.36f, 0.004f, 512) < 90);
+    CHECK(ml_ls_window(0.0f, dt, 1.36f, 0.004f, 512) == 512);
+    CHECK(ml_ls_window(1.0e6f, dt, 1.36f, 0.004f, 7) <= 7);
+
+    /* 5) ??????????????????? 1.0??? 0.02 */
+    CHECK_NEAR(ml_lag_gain_scale(450.0f, 0.0f), 1.0f, 0.0f);
+    CHECK_NEAR(ml_lag_gain_scale(450.0f, 0.0005f), 1.0f, 0.0f);
+    CHECK(ml_lag_gain_scale(450.0f, 0.010f) < 0.2f);
+    CHECK(ml_lag_gain_scale(450.0f, 10.0f) >= 0.02f);
+    CHECK(ml_ls_lag(10, dt) > ml_ls_lag(2, dt));
+}
+
+static void test_fast_pow(void)
+{
+    /* ?? x^(2/3) ? libm powf ???? <3%????????????? */
+    for (float x = 2.83f; x < 1.0e9f; x *= 1.7f) {
+        float a = ml_pow_two_thirds(x);
+        float b = powf(x, 2.0f / 3.0f);
+        CHECK(fabsf(a - b) <= 0.03f * b);
+    }
+    /* ?"? powf ?????"????? ?25%??????? ?20%? */
+    const float dt = 10.0f * DT25;
+    for (float v = 1.0e2f; v < 1.0e7f; v *= 1.3f) {
+        int m = ml_ls_window(v, dt, 1.36f, 0.05f, 1023);
+        float need = 3.4641016f * 1.36f / (0.05f * v * dt);
+        int ref = (int)(powf(need, 2.0f / 3.0f) + 0.5f);
+        if (ref < 2) { ref = 2; }
+        if (ref > 1023) { ref = 1023; }
+        CHECK_NEAR((float)m, (float)ref, 0.25f * (float)ref + 1.0f);
+    }
+}
+
+static void test_friction_ff(void)
+{
+    /* 纯粘滞 */
+    CHECK_NEAR(ml_friction_ff(0.0f, 0.01f, 0.02f, 2.0f), 0.02f, 1e-7f);
+    /* 纯库仑：饱和区取符号，零速为零，过零线性 */
+    CHECK_NEAR(ml_friction_ff(0.1f, 0.0f, 0.02f, 0.5f), 0.1f, 1e-7f);
+    CHECK_NEAR(ml_friction_ff(0.1f, 0.0f, 0.02f, -0.5f), -0.1f, 1e-7f);
+    CHECK_NEAR(ml_friction_ff(0.1f, 0.0f, 0.02f, 0.0f), 0.0f, 1e-7f);
+    CHECK_NEAR(ml_friction_ff(0.1f, 0.0f, 0.02f, 0.01f), 0.05f, 1e-6f);
+    /* eps <= 0：退化成硬符号 */
+    CHECK_NEAR(ml_friction_ff(0.1f, 0.0f, 0.0f, 0.001f), 0.1f, 1e-7f);
+    /* NaN 输入不能污染电流环 */
+    CHECK_NEAR(ml_friction_ff(0.1f, 0.01f, 0.02f, NAN), 0.0f, 0.0f);
+}
+
+static void test_ls_high_speed_grow(void)
+{
+    /* 高速启动：窗口从 0 长到 1023，每块 ~6000 counts。b 到 m²/2·y ≈ 3.1e9，
+     * 超过 int32 —— 这就是台架上"静止精确为 0、一转起来测速恒为 0"的根因。 */
+    enum { NN = 1024 };
+    static int32_t ring[NN];
+    const float dt = 10.0f * DT25;
+    ml_ls_t s;
+    int head = 0, fill = 0, m_max = NN - 1;
+    ml_ls_reset(&s);
+
+    for (int i = 0; i < 1200; i++) {
+        int32_t y = 6000 + (i % 5);
+        head = (head + 1) % NN; ring[head] = y;
+        if (fill < NN) fill++;
+
+        if (s.m < 2) { ml_ls_slide(&s, y, 0); s.m++; }
+        else if (s.m < fill) { ml_ls_slide(&s, y, ring[(head - s.m + NN) % NN]); }
+        else if (s.m < m_max) { ml_ls_slide(&s, y, 0); s.m++; }
+        else { ml_ls_slide(&s, y, ring[(head - s.m + NN) % NN]); }
+
+        if (i > 60) { while (s.m < m_max && s.m < fill) { ml_ls_grow(&s, ring[(head - s.m + NN) % NN]); } }
+
+        int64_t sa = 0, sb = 0, sc = 0;
+        int32_t ref[NN];
+        for (int j = 0; j < s.m; j++) {
+            ref[j] = ring[(head - j + NN) % NN];
+            sa += ref[j]; sb += (int64_t)j * ref[j]; sc += (int64_t)j * j * ref[j];
+        }
+        CHECK(s.a == sa);
+        CHECK(s.b == sb);
+        CHECK(s.c == sc);
+        if (s.m >= 2) {
+            CHECK_NEAR(ml_ls_slope(&s, dt), direct_ls_slope(ref, s.m, dt),
+                       1e-4f * fabsf(direct_ls_slope(ref, s.m, dt)) + 1.0f);
+        }
+    }
+    CHECK(s.m == m_max);
+    CHECK(s.b > 2000000000LL);      /* 确认真的越过了 int32 的界 */
+}
+
 int main(void)
 {
     test_clamp();
@@ -312,6 +705,15 @@ int main(void)
     test_pll_converge();
     test_fit_and_inertia();
     test_tune_gains();
+    test_slew2();
+    test_limits();
+    test_trap_plan_eval();
+    test_trap_step();
+    test_posf();
+    test_ls_estimator();
+    test_ls_high_speed_grow();
+    test_fast_pow();
+    test_friction_ff();
 
     if (failures == 0) {
         printf("test_motion_law: all tests passed\n");

@@ -18,8 +18,12 @@
     * `ref`  是可直接读写的 C 左值（宏也可以，例如 user_config.h 里的 I_MAX）；
     * `get`  是只读表达式；
     * `set`  是写入语句（可以引用 v）；
-    * `call` 是动作端点的语句；
+    * `call` 是动作端点的语句（`type: void`；读或写都会触发，见下）；
     * `require` 为假的写入返回 EP_ERR_STATE。
+
+动作端点（`type: void`，线上描述符为 `"type":"function"`）**不区分读写**：
+ODrive 的 endpoint 协议没有读写标志，function 端点被“读”也会执行，为了兼容
+按 ODrive 语义调用的上位机（JointSDK），读和写都会触发 `call`。
 
 线上描述符（设备回给上位机的那份）有两条硬约束，改 descriptor_json() 时别破坏：
     * 纯 ASCII：中文 brief 只留在 params.json，不进描述符（JointSDK/ODrive 的
@@ -46,6 +50,7 @@ TYPES = {
     "uint16": {"c": "uint16_t", "size": 2, "get": "ep_get_u16", "put": "ep_put_u16", "kind": "uint"},
     "int32":  {"c": "int32_t",  "size": 4, "get": "ep_get_i32", "put": "ep_put_i32", "kind": "int"},
     "uint32": {"c": "uint32_t", "size": 4, "get": "ep_get_u32", "put": "ep_put_u32", "kind": "uint"},
+    "uint64": {"c": "uint64_t", "size": 8, "get": "ep_get_u64", "put": "ep_put_u64", "kind": "uint"},
     "float":  {"c": "float",    "size": 4, "get": "ep_get_f32", "put": "ep_put_f32", "kind": "float"},
     "void":   {"c": None,       "size": 0},
     "blob":   {"c": None,       "size": 0},   # 只用于 hidden 持久化条目，不进 wire 描述符
@@ -377,9 +382,9 @@ def gen_case(ep):
     lines = ["\t\tcase %s: {" % ep["_enum"]]
 
     if t == "void":
-        # 动作端点没有数据：必须由传输层明确声明“这是写/执行”。只靠
-        # “载荷为空”判断会让一次读把电机停掉。
-        lines.append("\t\t\tif(op != EP_OP_WRITE){return EP_ERR_WRITE_ONLY;}")
+        # 动作端点没有数据。ODrive 的 endpoint 协议没有读写标志，function
+        # 端点被“读”进去也会执行，所以这里读、写两种意图都放行（JointSDK 等
+        # 按 ODrive 语义调用动作的上位机只会发读）。副作用由 require 兜底。
         if "require" in ep:
             lines.append("\t\t\t" + require_check(ep["require"]))
         lines.append("\t\t\t%s" % ep["call"])
@@ -460,6 +465,9 @@ def generate_source(endpoints, descriptor):
         '#include "structs.h"',
         '#include "timing.h"',
         '#include "main.h"',
+        '#include "cogging.h"',		# 齿槽补偿的遥测 getter（cogging_*）
+        '#include "slcan.h"',		# SLCAN 桥接的状态/计数器 getter
+        '#include "scope.h"',		# 电流环扫频/被动捕获的遥测 getter（scope_*）
         "",
         "const char endpoint_json[] =",
         c_string_literal(descriptor) + ";",
@@ -589,6 +597,7 @@ def generate_prefs_source(endpoints, lim):
         '#include "user_config.h"',
         '#include "hw_config.h"',
         '#include "position_sensor.h"',
+        '#include "cogging.h"',		# internal.cogging_lut（COGGING_LUT / COG_N）
         "",
         "/* 顺序按 endpoint ID 升序，便于 diff 和线性查找 */",
         "const prefs_entry_t prefs_entries[] = {",
@@ -669,7 +678,7 @@ PREFIX_TITLES = [
     ("telemetry", "telemetry：实时测量（只读）"),
     ("timing", "timing：ISR 耗时统计（只读）"),
     ("system", "system：状态与版本（只读）"),
-    ("action", "action：动作（只写）"),
+    ("action", "action：动作（读/写都执行）"),
 ]
 
 
@@ -710,7 +719,7 @@ def generate_docs(endpoints):
     """只生成一份按分组排列的参数手册（docs/parameters.md）。
 
     端点索引/描述符副本不再单独出文件：params.json 就是索引，设备本身也会回送
-    描述符（`mc_ep.py descriptor`）。文档数量越少越不容易过期。
+    描述符（`rmc descriptor`）。文档数量越少越不容易过期。
     """
     visible = [e for e in endpoints if not e.get("hidden")]
     lines = [
@@ -719,7 +728,8 @@ def generate_docs(endpoints):
         "",
         "ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` 为 `r` 的只能读，",
         "`w` 的只能写/执行，`rw` 可读写。写入值在固件里做 NaN 检查和上下限限幅。",
-        "`function` 就是 `action.*` 动作端点。`默认` 列偶尔是固件宏（如 `I_MAX_LIMIT`），",
+        "`function` 就是 `action.*` 动作端点：读和写都会执行（ODrive 的 endpoint 协议",
+        "不区分读写，兼容按 `PARAM_READ` 调用动作的上位机）。`默认` 列偶尔是固件宏（如 `I_MAX_LIMIT`），",
         "以固件为准。",
         "",
     ]

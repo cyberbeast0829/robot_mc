@@ -18,6 +18,9 @@
 #define FAULT_OC		(1<<1)		// phase overcurrent
 #define FAULT_ESTOP		(1<<2)		// E-stop requested over CAN (CYBERBEAST 0xC0)
 #define FAULT_POS		(1<<3)		// position following error (config.pos_error_fault)
+#define FAULT_UV		(1<<4)		// bus undervoltage (config.vbus_uv_trip, gate drive only)
+#define FAULT_FET_OT	(1<<5)		// MOS/FET over-temperature (config.fet_temp_*)
+#define FAULT_MOT_OT	(1<<6)		// motor over-temperature (config.mot_temp_*)
 
 /* Control law selection for MOTOR_MODE (motion.c).  The default is the
  * impedance law that MIT / legacy / torque / current frames have always used;
@@ -27,6 +30,20 @@
 #define CTRL_IMPEDANCE	0			// kp/kd/t_ff as-is (MIT, legacy packed, 0x03, 0x04)
 #define CTRL_VELOCITY	1			// CSV: velocity PI -> i_q
 #define CTRL_POSITION	2			// CSP: position P -> velocity PI -> i_q
+
+/* 输入整形模式（config.input_mode，与 ODrive 的 InputMode 编号一致）。
+ * 它只负责**整形喂给控制环的设定值**，不选择控制环——控制环是 command.mode。
+ * 4/7/8 本固件不支持（按 PASSTHROUGH 处理）。 */
+#define INPUT_MODE_INACTIVE		0	// 忽略输入，保持上一拍的设定值
+#define INPUT_MODE_PASSTHROUGH	1	// 设定值直通（不做斜率限制）
+#define INPUT_MODE_VEL_RAMP		2	// 速度设定值按 accel/decel 限斜率（**默认**，与旧行为一致）
+#define INPUT_MODE_POS_FILTER	3	// 二阶位置跟踪滤波（config.input_bw），速度作前馈
+#define INPUT_MODE_MIX_CHANNELS	4	// 不支持
+#define INPUT_MODE_TRAP_TRAJ	5	// 梯形位置规划（accel/decel 限值），速度作前馈
+#define INPUT_MODE_TORQUE_RAMP	6	// 阻抗模式的 t_ff 按 config.torque_ramp_rate 斜坡
+#define INPUT_MODE_MIRROR		7	// 不支持
+#define INPUT_MODE_TUNING		8	// 不支持
+#define INPUT_MODE_MIT			9	// 等同 PASSTHROUGH（我们的阻抗律本来就是 MIT 语义）
 
 /* 惯量标定（action.measure_inertia）的阶段。非 0 时 motion_control() 独占控制权，
  * 顺序执行：静置 → 试探突破电流 → 静置 → 电流台阶 LO → 静置 → 台阶 HI → 计算。
@@ -44,6 +61,10 @@
 typedef struct{
 	int adc_a_raw, adc_b_raw, adc_c_raw, adc_vbus_raw;	// Physical ADC1/2/3 samples, then VBUS; independent of PHASE_ORDER
     float i_a, i_b, i_c;                                    // Phase currents
+    uint8_t i_recon;                                        // 本拍被 KCL 重建的相（0/1/2，物理桥臂序），0xFF = 三相都是实测（调试）
+    uint32_t i_recon_count;                                 // 上电以来重建过的控制周期数（饱和，不回绕）
+    uint32_t i_min_low_ticks;                               // 低边采样窗口阈值（tick）= I_SAMPLE_MIN_LOW_FRAC*AR，初始化时换算一次
+    uint8_t pcl_check_needed;                               // 上一拍写下的占空比里有低于阈值的相 → 本拍 analog_sample 要扫低边窗口
     float v_bus, v_bus_filt;                                // DC link voltage
     float theta_mech, theta_elec;                           // Rotor mechanical and electrical angle
     float dtheta_mech, dtheta_elec;                         // Rotor mechanical and electrical angular velocity
@@ -56,6 +77,17 @@ typedef struct{
     float d_int, q_int;                                     // Current error integrals
 	int adc_a_offset, adc_b_offset, adc_c_offset;		// Physical ADC1/2/3 zero offsets; independent of PHASE_ORDER
     float i_d_des, i_q_des, t_ff_filt;                      // Current references
+	/* ---- MTPA（config.enable_mtpa，数学见 mtpa_law.h，实现在 foc.c 的 mtpa_apply）----
+	 * i_q_des 是"SPM 等价"的 q 轴电流（τ = KT·i_q_des），mtpa_apply() 把它拆成
+	 * (i_d_des, i_q_des)，所以：
+	 *   mtpa_iq_cmd —— 拆解**之前**的 q 轴电流（转矩当量），field_weaken() 用它
+	 *                  在弱磁加深 Id 之后重算 Iq（保转矩）；
+	 *   mtpa_id     —— MTPA 单独给出的 Id（弱磁更深时与 i_d_des 不同，调试用）；
+	 *   kt_eff      —— 含磁阻分量的等效转矩常数 λ+ΔL·Id 乘 1.5·PPAIRS（电机端
+	 *                  N·m/A）。MTPA 关且 Id=0 时恒等于 KT，下游逐位不变。
+	 *   i_q_peak    —— **实际**电流上限（含温度降流/转矩限幅）在 SPM 等价 q 域里的
+	 *                  峰值（≥ i_max），由 commutate() 每拍更新；MTPA 关时等于 i_max。 */
+	float mtpa_iq_cmd, mtpa_id, kt_eff, i_q_peak;
     int loop_count;                                         // Degubbing counter
     int timeout;                                            // Watchdog counter
     union{
@@ -72,6 +104,16 @@ typedef struct{
     uint8_t gate_drive_enabled;                             // Set alongside the ATIM1 gate-drive enable/disable.
                                                             // Overcurrent is only meaningful while driving
     float fault_vbus, fault_iabs;                           // Values captured when a fault first latched
+
+    /* ---- 保护：温度 / 母线电流估算（见 foc.c 的 update_thermistors / commutate）----
+     * mos_temp / mot_temp 由主循环按 NTC 换算后写入（不在 40 kHz 中断里算），
+     * check_faults() 与 commutate() 只读。i_bus 是估算值，不是测量值。 */
+    float mos_temp, mot_temp;                               // NTC 温度（°C）
+    float i_bus, i_bus_filt;                                // 估算母线电流（A，滤波前后）
+    float p_elec;                                           // 估算电功率（W，见 commutate）
+    float mech_power;                                       // 机械功率（W）：输出端转矩 × 输出轴角速度
+    float temp_i_lim;                                        // 温度降流 + 转矩上限后的电流上限（A，debug）
+    uint16_t uv_cycles;                                     // 欠压去抖计数（控制周期）
 
     /* ---- 速度环 / 位置环（motion.c；CTRL_IMPEDANCE 下不用这些字段）----
      * 全部是输出轴量（除 i_q_ref / i_cmd_max / vel_integ 是电机端安培）。
@@ -92,12 +134,29 @@ typedef struct{
     float pos_ff_last;                                      // previous CSP position command (output rad)
     int32_t pos_ff_cycle;                                   // loop_count of the previous CSP frame
     float pos_fault_t;                                      // following-error fault debounce timer (s)
+    uint32_t dither_phase;                                  // 低速 dither 的相位累加器（config.dither_*）
+
+    /* ---- 位置软限位的“界外冻结”（见 motion.c 的 motion_seed / CTRL_POSITION 分支）----
+     * 切到 CSP 时如果实测位置已经在 [P_MIN,P_MAX] 外，不去追被钳到边界的 p_des
+     * （那等于强制把关节拉回限位），而是零速保持原地；主站给出新目标
+     * （p_des 变化）或关节自己回到界内后恢复跟踪。 */
+    uint8_t pos_hold;                                       // 1 = 界外冻结中
+    float pos_hold_des;                                     // 冻结时的 p_des 快照（判“新目标”）
+
+    /* ---- 输入整形（config.input_mode；见 motion_law.h / motion.c）----
+     * POS_FILTER / TRAP_TRAJ 产生 (位置, 速度) 设定给位置环跟踪；
+     * TORQUE_RAMP 在阻抗模式下给 t_ff 限斜率。切模式时由 motion_seed() 对齐。 */
+    uint8_t input_mode_prev;                                // 上一拍的 INPUT_MODE_x（检测模式切换）
+    ml_trap_t pos_trap;                                     // TRAP_TRAJ 规划器
+    ml_posf_t pos_filter;                                   // POS_FILTER 滤波状态
+    float t_ff_slew;                                        // TORQUE_RAMP 斜坡后的 t_ff（N·m）
 
     /* ---- 惯量标定（action.measure_inertia；inertia_state == INERTIA_IDLE 时全 0）----
      * 测出来的是**输出端**惯量 J（kg·m^2），写 config.inertia，但**不写 flash**。 */
     uint8_t inertia_state;                                  // INERTIA_x
     uint8_t inertia_next;                                   // BRAKE 结束后去的状态
-    uint8_t inertia_status;                                 // 0 未跑 / 1 运行中 / 2 成功 / 3..6 失败原因
+    uint8_t inertia_status;                                 // 对外：0 未跑 / 1 运行中 / 2 成功 / 3..7 失败原因（只由 run_fsm_slow 写）
+    int8_t inertia_run_code;                                // 单轮结果码（ISR 写）；多轮取中位时中间轮不对外公布
     volatile uint8_t inertia_req;                           // action 置位，ISR 采纳后清零
     uint16_t inertia_cycles;                                // 当前阶段计时（控制周期）
     float inertia_i;                                        // 当前施加的电流（A，电机端）
@@ -111,6 +170,13 @@ typedef struct{
     float inertia_v_peak;                                   // 静置窗内的最大速度（判断"是否静止"）
     ml_fit_t inertia_fit_lo, inertia_fit_hi;                // 流式最小二乘
     float pos_fault_suggest;                                // 位置跟随误差故障的推荐阈值（telemetry）
+
+    /* ---- 齿槽转矩补偿（anti-cogging，见 cogging.h）----
+     * 标定请求由 action.cogging_calibrate 置位，控制中断采纳后清零；
+     * 标定期间 motion_control() 被它接管（同惯量标定）。cog_ff 是本拍实际
+     * 叠加到 i_q_des 上的前馈电流（遥测用）。 */
+    volatile uint8_t cogging_req;                           // 标定请求（ISR 采纳后清零）
+    float cog_ff;                                           // 本拍齿槽补偿电流（A，0 = 未生效）
     } ControllerStruct;
 
 typedef struct{
@@ -132,19 +198,46 @@ void zero_current(ControllerStruct *controller);
 void reset_foc(ControllerStruct *controller);
 void reset_observer(ObserverStruct *observer);
 void init_controller_params(ControllerStruct *controller);
+void current_loop_retune(ControllerStruct *controller);
 void commutate(ControllerStruct *controller, EncoderStruct *encoder);
 void commutate_open_loop(ControllerStruct *controller, EncoderStruct *encoder);
 void torque_control(ControllerStruct *controller);
+/* MTPA：把 SPM 等价的 i_q_des 拆成 (i_d_des, i_q_des)。在 fsm.c 的 MOTOR_MODE 里
+ * 紧跟 cogging_apply()、在 field_weaken() 之前调用。config.enable_mtpa 关、
+ * 或凸极太弱、或正在做惯量/齿槽标定时是空调用（一条比较 + 返回）。 */
+void mtpa_apply(ControllerStruct *controller);
+/* 主循环：按参数变化重建 MTPA 查表并刷新 mtpa_ready（run_fsm_slow 每轮调用） */
+void mtpa_service(void);
+/* 电流上限的换算系数 g（≥1）：SPM 等价 i_q 域的上限 = 物理电流上限 × g。
+ * 按**实际**（含温度降流/转矩限幅）的电流上限算，MTPA 未激活时恒为 1。
+ * 给 motion.c 的外环把帧里的物理 cur_limit 换成 SPM 等价上限用 */
+float mtpa_iq_scale(void);
+/* telemetry.mtpa_gain：电流极限处 MTPA 相对 SPM 的转矩增益（1 = 没收益），主循环调用 */
+float mtpa_gain(void);
 /* Control-law dispatcher for MOTOR_MODE (motion.c): picks impedance / velocity /
  * position from controller.ctrl_mode and runs the prescaled outer loops. */
 void motion_control(ControllerStruct *controller, EncoderStruct *encoder);
+/* 低速 dither（摩擦 stick-slip）：motion_control() 之后、cogging_apply() 之前调用 */
+void motion_dither(ControllerStruct *controller);
 /* action.tune_gains: 由 config.inertia 算 vel_gain / vel_integrator_gain / pos_gain
  * 并写进 RAM（不落盘）。受 config.omega_c 与 config.tune_margin 控制。 */
 void motion_tune_gains(ControllerStruct *controller);
 void check_faults(ControllerStruct *controller);
+/* NTC → °C 换算（照搬 ODrive Board/v3 的 Horner 多项式）+ 一阶滤波。
+ * 只在主循环调用：dt 由 controller.loop_count 的差算出，与主循环的实际节奏无关。 */
+void update_thermistors(ControllerStruct *controller);
 void update_observer(ControllerStruct *controller, ObserverStruct *observer);
 void field_weaken(ControllerStruct *controller);
 void zero_commands(ControllerStruct * controller);
+
+/* 位置指令写入口的允许区间（输出轴 rad），实现见 foc.c：
+ *   界内 -> [P_MIN, P_MAX]；界外 -> 放宽到当前实测位置（可以往界内给任意目标，
+ *   哪怕目标仍在界外，但不能比现在更外）。P_MAX <= P_MIN 时返回 ±FLT_MAX。
+ * 通信层写 controller.p_des 时用它们；控制层每拍用 motion_law.h 的
+ * ml_pos_cmd_clamp() 重算。 */
+float pos_cmd_lo(void);
+float pos_cmd_hi(void);
+float pos_cmd_limit(float p);
 
 
 #endif /* INC_FOC_H_ */

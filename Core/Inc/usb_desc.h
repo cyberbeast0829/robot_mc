@@ -57,8 +57,8 @@
 #define VIRTUAL_COM_PORT_SIZ_CONFIG_DESC        106
 #define VIRTUAL_COM_PORT_SIZ_STRING_LANGID      4
 #define VIRTUAL_COM_PORT_SIZ_STRING_VENDOR      22
-#define VIRTUAL_COM_PORT_SIZ_STRING_PRODUCT     30
-#define VIRTUAL_COM_PORT_SIZ_STRING_SERIAL      36
+#define VIRTUAL_COM_PORT_SIZ_STRING_PRODUCT     38    /* "CyberBeast CANable" = 18 chars */
+#define VIRTUAL_COM_PORT_SIZ_STRING_SERIAL      50    /* UID: 24 hex chars * 2 + 2 */
 #define VIRTUAL_COM_PORT_SIZ_STRING_COM_INTFC   48
 #define VIRTUAL_COM_PORT_SIZ_STRING_NATIVE_INTFC 62
 #define VIRTUAL_COM_PORT_SIZ_STRING_COM_INTFC_ABBR 18
@@ -78,6 +78,9 @@ extern uint8_t Virtual_Com_Port_StringComIntfc[VIRTUAL_COM_PORT_SIZ_STRING_COM_I
 extern uint8_t Virtual_Com_Port_StringNativeIntfc[VIRTUAL_COM_PORT_SIZ_STRING_NATIVE_INTFC];
 extern uint8_t Virtual_Com_Port_StringComIntfcAbbr[VIRTUAL_COM_PORT_SIZ_STRING_COM_INTFC_ABBR];
 extern uint8_t Virtual_Com_Port_StringNativeIntfcAbbr[VIRTUAL_COM_PORT_SIZ_STRING_NATIVE_INTFC_ABBR];
+
+/* 用芯片 96 位 UID 生成 24 位十六进制序列号；必须在 USB_Init() 之前调用。 */
+void Virtual_Com_Port_BuildSerial(void);
 
 #endif /* __USB_DESC_H */
 

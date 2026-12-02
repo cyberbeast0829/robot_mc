@@ -18,9 +18,11 @@
 
 #include "foc.h"
 #include "motion_law.h"
+#include "cogging.h"
 #include "user_config.h"
 #include "hw_config.h"
 #include "position_sensor.h"
+#include "math_ops.h"
 
 /* 惯量标定的时长/阈值（控制周期数，40 kHz）。都远小于 IWDG(~4 s) */
 #define INERTIA_T(sec)			((uint16_t)((sec)/DT))
@@ -32,14 +34,25 @@
 #define INERTIA_TEST_CYC		INERTIA_T(0.060f)	// 单个台阶最长时长
 #define INERTIA_SKIP_CYC		INERTIA_T(0.008f)	// 丢掉电流环建立时间
 #define INERTIA_MIN_SAMPLES		20u					// 少于这个数认为拟合不可信
-/* 下面的阈值必须明显高于静止时的 PLL 噪声（实测 ±0.05 rad/s 输出端），
- * 否则一上电就"检测到在动"，或者试探阶段一拍就误判成已突破摩擦 */
-#define INERTIA_V_IDLE			0.15f				// 认为关节静止：窗内最大速度低于它
-#define INERTIA_V_BREAK			0.15f				// 判定"动了"的输出轴速度
-#define INERTIA_V_STOP			0.05f				// 刹车到低于它就算停了
-#define INERTIA_V_CAP			2.0f				// 测试期间的速度硬上限（安全闸）
+/* 下面的阈值必须明显高于静止时的 PLL 速度噪声，否则一上电就"检测到在动"，
+ * 或者试探阶段一拍就误判成已突破摩擦。**实测**（2026-11-06，编码器原始计数
+ * σ≈6 count，`pll_bandwidth 2000`）：静止时 |pll_velocity| 峰值 ±0.18 rad/s
+ * （输出轴）、σ≈0.044 —— 所以阈值取 0.35 才有 2x 余量（带宽开 3000 时峰值
+ * ±0.23 仍然够）。取 0.15 会让突破电流被噪声误判成最小档 0.05 A，随后两个
+ * 测试台阶（1.5x/2.5x）只有 0.075/0.125 A，拟合出的加速度全是噪声
+ * （status 6）。细节见 docs/DEV.md 的"编码器速度 PLL" */
+#define INERTIA_V_IDLE			0.35f				// 认为关节静止：窗内最大速度低于它
+#define INERTIA_V_BREAK			0.35f				// 判定"动了"的输出轴速度
+#define INERTIA_V_STOP			0.25f				// 刹车到低于它就算停了（同样要高于噪声）
+/* 速度硬上限（安全闸）。原来是 2.0，但本机 a≈150 rad/s² 时 13 ms 就撞上它，
+ * 而前面还要跳过 8 ms 建立时间 ⇒ 每个台阶只剩 ~5 ms(200 点) 在拟合，齿隙/摩擦
+ * 的瞬态全进来了（台架实测单次 J 离散 ±50%）。放到 5.0 后由位移上限 0.10 rad
+ * 先触发，拟合窗口变成 ~26 ms，重复性明显变好（见 docs/DEV.md） */
+#define INERTIA_V_CAP			5.0f				// 测试期间的速度硬上限（安全闸）
 #define INERTIA_TRAVEL_CAP		0.10f				// 单个台阶的位移上限（rad，输出轴）
-#define INERTIA_I_STEP			0.05f				// 试探电流步长（A）
+/* 试探步长。原来是 0.05 A，但本机突破电流只有 0.15~0.25 A ⇒ 只有 3~5 档可选，
+ * 两台阶的 Δi 在 0.15~0.25 之间跳（±25% 直接进 J 的分母）。0.02 A 让 Δi 一致得多 */
+#define INERTIA_I_STEP			0.02f				// 试探电流步长（A）
 #define INERTIA_I_MAX_FRAC		0.5f				// 测试电流 ≤ 0.5·I_MAX
 #define INERTIA_FIT_T			0.100f				// pos_error_fault 推荐值里用的恢复时间（s）
 
@@ -56,6 +69,20 @@ static int prescaler(int value)
 	if (value < 1) { return 1; }
 	if (value > MOTION_PRESCALER_MAX) { return MOTION_PRESCALER_MAX; }
 	return value;
+}
+
+/* config.input_mode 的取值清洗：越界或不支持的模式（MIX_CHANNELS / MIRROR /
+ * TUNING）按 PASSTHROUGH 处理 —— 宁可"没整形"，也不能让关节因为一个无效参数
+ * 彻底不动。 */
+static uint8_t input_mode_now(void)
+{
+	int m = INPUT_MODE;
+	if ((m < 0) || (m > INPUT_MODE_MIT)) { return INPUT_MODE_PASSTHROUGH; }
+	if ((m == INPUT_MODE_MIX_CHANNELS) || (m == INPUT_MODE_MIRROR)
+	    || (m == INPUT_MODE_TUNING)) {
+		return INPUT_MODE_PASSTHROUGH;
+	}
+	return (uint8_t)m;
 }
 
 /* 位置跟随误差故障的推荐阈值：
@@ -87,13 +114,35 @@ static void motion_seed(ControllerStruct *controller, const EncoderStruct *encod
 
 	/* 从实测速度起步：CSV 的阶跃变成“从当前速度开始拉”，CSP 也不会因为
 	 * 速度环从零速开始而先顿一下 */
-	controller->v_setpoint = encoder->pll_velocity * inv_gr;
+	controller->v_setpoint = encoder->velocity_fast * inv_gr;
 	controller->v_target = controller->v_setpoint;
 
 	/* 位置前馈按帧差分，切换模式时丢弃上一帧的参考与时间戳 */
 	controller->pos_ff = 0.0f;
 	controller->pos_ff_last = controller->p_des;
 	controller->pos_ff_cycle = controller->loop_count;
+
+	/* 输入整形状态：POS_FILTER 从实测位置起步；TRAP_TRAJ 下一拍会从
+	 * (当前设定点, 0) 重新规划（planned = 0 就是"还没规划"的标志） */
+	controller->pos_filter.seeded = 0;
+	controller->pos_trap.planned = 0;
+	controller->pos_trap.t = 0.0f;
+
+	/* 切到位置环时如果已经站在限位外：冻结位置参考（零速保持原地），
+	 * 不要去追那个可能很陈旧的 p_des —— 那会立刻拉出一大段误差，表现为
+	 * "一进门就自己往回冲"。
+	 * 例外：p_des 本身也在界外（只可能是在界外时写下的"往回收"目标，
+	 * 例如限位 0..10、当前 15、目标 12）——那是明确指令，直接跟踪。
+	 * 主站给新目标、或关节自己回到界内后解除。 */
+	controller->pos_hold = 0;
+	if (controller->ctrl_mode == CTRL_POSITION) {
+		float p_out = encoder->angle_multiturn * inv_gr;
+		if (ml_pos_outside(p_out, P_MIN, P_MAX)
+		    && !ml_pos_outside(controller->p_des, P_MIN, P_MAX)) {
+			controller->pos_hold = 1;
+			controller->pos_hold_des = controller->p_des;
+		}
+	}
 }
 
 /* ---- 惯量标定 ---------------------------------------------------------
@@ -125,7 +174,7 @@ static void inertia_step(ControllerStruct *controller, const EncoderStruct *enco
 			break;
 		}
 		if (controller->inertia_v_peak > INERTIA_V_IDLE) {
-			controller->inertia_status = 3;			// 关节本来就在动
+			controller->inertia_run_code = 3;			// 关节本来就在动
 			controller->inertia_state = INERTIA_FAIL;
 			break;
 		}
@@ -152,7 +201,7 @@ static void inertia_step(ControllerStruct *controller, const EncoderStruct *enco
 		}
 		if ((controller->inertia_cycles > INERTIA_BREAKAWAY_MAX)
 		    || (controller->inertia_i > i_cap)) {
-			controller->inertia_status = 4;			// 加到上限还不动：卡住或摩擦过大
+			controller->inertia_run_code = 4;			// 加到上限还不动：卡住或摩擦过大
 			controller->inertia_state = INERTIA_FAIL;
 		}
 		break;
@@ -230,7 +279,7 @@ static void inertia_step(ControllerStruct *controller, const EncoderStruct *enco
 	case INERTIA_DONE:
 		if ((controller->inertia_n_lo < INERTIA_MIN_SAMPLES)
 		    || (controller->inertia_n_hi < INERTIA_MIN_SAMPLES)) {
-			controller->inertia_status = 5;			// 台阶太短，采不到足够的点
+			controller->inertia_run_code = 5;			// 台阶太短，采不到足够的点
 			controller->inertia_state = INERTIA_FAIL;
 			break;
 		}
@@ -244,9 +293,9 @@ static void inertia_step(ControllerStruct *controller, const EncoderStruct *enco
 		                           &controller->inertia_meas)) {
 			INERTIA = controller->inertia_meas;	// RAM only；不写 flash
 			update_pos_fault_suggest(controller);
-			controller->inertia_status = 2;
+			controller->inertia_run_code = 2;
 		} else {
-			controller->inertia_status = 6;			// 激励不足 / 斜率不可信
+			controller->inertia_run_code = 6;			// 激励不足 / 斜率不可信
 		}
 		controller->inertia_state = INERTIA_IDLE;
 		controller->i_q_ref = 0.0f;
@@ -281,11 +330,17 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 	int vel_pre = prescaler(VEL_LOOP_PRESCALER);
 	int pos_pre = prescaler(POS_LOOP_PRESCALER);
 
+	/* 齿槽补偿标定独占控制权（与惯量标定同构）：它自己产生 i_q_des，
+	 * 不走任何控制律，也不参与外环分频 */
+	if (cogging_cal_step(controller, encoder)) {
+		return;
+	}
+
 	/* 惯量标定期间独占控制权：它会自己产生 i_q_des，不走任何控制律 */
 	if (controller->inertia_req && (controller->inertia_state == INERTIA_IDLE)) {
 		controller->inertia_req = 0;
 		controller->inertia_state = INERTIA_SETTLE;
-		controller->inertia_status = 1;
+		controller->inertia_run_code = 1;
 		controller->inertia_cycles = 0;
 		controller->inertia_i = 0.0f;
 		controller->inertia_v_peak = 0.0f;
@@ -304,9 +359,28 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 	}
 	controller->ctrl_mode_prev = controller->ctrl_mode;
 
+	/* 输入整形模式变了也要重新播种：TRAP_TRAJ/POS_FILTER 的状态属于上一个模式，
+	 * 带着走会从旧的设定点突然跳过去 */
+	const uint8_t in_mode = input_mode_now();
+	if (in_mode != controller->input_mode_prev) {
+		controller->pos_filter.seeded = 0;
+		controller->pos_trap.planned = 0;
+		controller->pos_trap.t = 0.0f;
+		controller->input_mode_prev = in_mode;
+	}
+
 	if (controller->ctrl_mode == CTRL_IMPEDANCE) {
 		/* 现有阻抗律：每拍都算，与改动前完全一致 */
 		torque_control(controller);
+		/* 位置软限位的单向门（与 CSV 同一条规则，这里作用在电流指令上）：
+		 * 越过正限位只放行 i_q<=0（反向力矩 = 往回收），负限位同理。
+		 * 这条分支覆盖 MIT / TORQUE(0x03) / CURRENT(0x04) / 旧协议 packed，
+		 * 其中 kp=kd=0 的**纯力矩（CST）**最需要它 —— 它没有位置环，
+		 * 一个持续的 t_ff 会把关节一路推出 config.p_min/p_max。
+		 * MIT 的 p_des 已经被钳在限位内、弹簧本身就给反向力矩，通常不动作。 */
+		controller->i_q_des = ml_pos_dir_gate(controller->i_q_des,
+		                                      encoder->angle_multiturn * inv_gear_ratio(),
+		                                      P_MIN, P_MAX);
 		controller->i_q_ref = controller->i_q_des;	// 保持镜像，切模式时无扰
 		controller->vel_update = 0;
 		controller->pos_update = 0;
@@ -330,44 +404,142 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 		const float inv_gr = inv_gear_ratio();
 		const float dt_v = (float)vel_pre * DT;		// 速度环周期
 		const float dt_p = dt_v * (float)pos_pre;	// 位置环周期
-		/* 外环用 PLL 速度（平滑、滞后可控），不用 encoder.velocity 的
-		 * 475 us 差分 —— 那条路径留给 MIT 与 legacy 遥测，一行没改 */
-		const float v_meas = encoder->pll_velocity * inv_gr;
+		/* 外环用测速的**短窗口**版本（滞后小、噪声经 vel_gain 后仍可忽略），
+		 * 遥测/标定用长窗口版本（低噪声）。两者都不再使用 PLL / 475 us 差分 */
+		const float v_meas = encoder->velocity_fast * inv_gr;
 		/* 速度限幅来自帧又受 config.v_max 约束；万一被写成 0/负（旧配置或
 		 * 手误），退回 v_max，不要变成“速度指令恒为 0”把关节放空 */
 		float v_lim = controller->v_limit;
 		if (!(v_lim > 0.0f)) { v_lim = V_MAX; }
 
-		if ((controller->ctrl_mode == CTRL_POSITION) && controller->pos_update) {
-			float p_meas = encoder->angle_multiturn * inv_gr;
-			float p_des = controller->p_des;
-			/* P_MAX/P_MIN 配反了就不限幅（默认 ±12.5 rad 是给整机留的软限位） */
-			if (P_MAX > P_MIN) { p_des = ml_clampf(p_des, P_MIN, P_MAX); }
+		if (in_mode == INPUT_MODE_INACTIVE) {
+			/* 忽略输入：设定值保持不变（ODrive 的 INPUT_MODE_INACTIVE 同义）。
+			 * 仍跑速度环，所以关节会稳在当前设定点上，而不是卸力 */
+			controller->pos_err = 0.0f;
+			controller->pos_fault_t = 0.0f;
+		} else if ((controller->ctrl_mode == CTRL_POSITION) && controller->pos_update) {
+			const float p_meas = encoder->angle_multiturn * inv_gr;
 
-			float pos_err = p_des - p_meas;
-			float v_cmd = ml_pos_p(POS_GAIN, POS_FF_GAIN, pos_err, controller->pos_ff);
+			/* 界外冻结：切到 CSP 时实测位置已经在限位外的话，p_des 会被钳到边界，
+			 * 追它就等于"强制把关节拉回限位"。冻结期间只做零速保持；主站给出
+			 * 新目标（p_des 变化）或关节自己回到界内，就恢复正常跟踪。 */
+			int holding = controller->pos_hold;
+			if (holding) {
+				if ((controller->p_des != controller->pos_hold_des)
+				    || !ml_pos_outside(p_meas, P_MIN, P_MAX)) {
+					holding = 0;
+					controller->pos_trap.planned = 0;		/* 恢复时从当前位置重新起步 */
+					controller->pos_filter.seeded = 0;
+					/* 冻结期间帧间差分可能已经攒出一个很大的前馈，别带到恢复的第一拍 */
+					controller->pos_ff = 0.0f;
+					controller->pos_ff_last = controller->p_des;
+					controller->pos_ff_cycle = controller->loop_count;
+				}
+			}
+			controller->pos_hold = (uint8_t)holding;
 
-			controller->pos_err = pos_err;
-			controller->v_target = ml_clampf(v_cmd, -v_lim, v_lim);
+			if (holding) {
+				/* 不追 p_des、也不跑轨迹/滤波：原地零速保持。
+				 * 冻结不是"跟随失败"，所以不参与 FAULT_POS 判定 */
+				controller->pos_err = 0.0f;
+				controller->pos_fault_t = 0.0f;
+				controller->v_target = 0.0f;
+			} else {
+				/* 软限位：界内钳到 [P_MIN,P_MAX]；界外放宽到当前位置这一侧
+				 * （目标 12、当前 15、限位 0..10 时允许 12，但不允许比 15 更外）。
+				 * 规则见 motion_law.h 的 ml_pos_cmd_range() */
+				float p_des = ml_pos_cmd_clamp(controller->p_des, p_meas, P_MIN, P_MAX);
 
-			/* 被速度限幅 = 正在按上限追赶，这时误差大是正常的；
-			 * 只有“没饱和却一直追不上”才当成跟随故障 */
-			if (ml_pos_fault(POS_ERROR_FAULT, &controller->pos_fault_t, pos_err,
-			                 (v_cmd != controller->v_target), dt_p)) {
-				controller->fault |= FAULT_POS;
+				/* 输入整形：POS_FILTER / TRAP_TRAJ 给出自己的 (位置, 速度) 设定，
+				 * 速度同时作为位置环前馈取代帧间差分的 pos_ff（两者叠加会过冲） */
+				float p_track = p_des;
+				float v_ff = controller->pos_ff;
+				if (in_mode == INPUT_MODE_TRAP_TRAJ) {
+					/* 轨迹用自己的一组限值：只配了 trap_* 就完全不碰通用的 v_max /
+					 * accel_limit，可以"轨迹慢速爬 + 手动高速点动"共存。
+					 * 三项都默认 0 ⇒ 退回通用值，行为与改动前一致。 */
+					(void)ml_trap_step(&controller->pos_trap, dt_p, p_des,
+					                   ml_trap_vel(TRAP_VEL_LIMIT, v_lim),
+					                   ml_limit_or(TRAP_ACCEL_LIMIT, ACCEL_LIMIT),
+					                   ml_limit_or(TRAP_DECEL_LIMIT, DECEL_LIMIT),
+					                   &p_track, &v_ff);
+				} else if (in_mode == INPUT_MODE_POS_FILTER) {
+					if (!controller->pos_filter.seeded) {
+						ml_posf_reset(&controller->pos_filter, p_meas, 0.0f);
+					}
+					ml_posf_step(&controller->pos_filter, p_des, 0.0f, INPUT_BW, dt_p,
+					             &p_track, &v_ff);
+				}
+
+				float pos_err = p_track - p_meas;
+				float v_cmd = ml_pos_p(POS_GAIN, POS_FF_GAIN, pos_err, v_ff);
+
+				controller->pos_err = pos_err;
+				/* config.enable_vel_limit 关掉时不再夹取（帧内的 vel_limit 也不生效） */
+				controller->v_target = VEL_LIMIT_EN ? ml_clampf(v_cmd, -v_lim, v_lim) : v_cmd;
+
+				/* 被速度限幅 = 正在按上限追赶，这时误差大是正常的；
+				 * 只有“没饱和却一直追不上”才当成跟随故障 */
+				if (ml_pos_fault(POS_ERROR_FAULT, &controller->pos_fault_t, pos_err,
+				                 VEL_LIMIT_EN && (v_cmd != controller->v_target), dt_p)) {
+					controller->fault |= FAULT_POS;
+				}
 			}
 		} else if (controller->ctrl_mode == CTRL_VELOCITY) {
 			controller->pos_err = 0.0f;
 			controller->pos_fault_t = 0.0f;
-			controller->v_target = ml_clampf(controller->v_des, V_MIN, V_MAX);
+			controller->v_target = VEL_LIMIT_EN
+			                       ? ml_clampf(controller->v_des, V_MIN, V_MAX)
+			                       : controller->v_des;
 		}
 
-		controller->v_setpoint = ml_slew(controller->v_setpoint, controller->v_target,
-		                                ACCEL_LIMIT, dt_v);
+		/* 速度设定值整形：只有 VEL_RAMP 走斜率限制。PASSTHROUGH / MIT 直通，
+		 * POS_FILTER / TRAP_TRAJ 的平滑已经由轨迹给出（位置环输出就是速度指令） */
+		if (in_mode != INPUT_MODE_INACTIVE) {
+			/* config.vel_ramp_rate > 0 时加速与减速都用它（ODrive 的 vel_ramp_rate
+			 * 就是对称速率）；= 0（默认）时用 accel_limit / decel_limit */
+			controller->v_setpoint = (in_mode == INPUT_MODE_VEL_RAMP)
+			                         ? ml_slew2(controller->v_setpoint, controller->v_target,
+			                                    ml_limit_or(VEL_RAMP_RATE, ACCEL_LIMIT),
+			                                    ml_limit_or(VEL_RAMP_RATE, DECEL_LIMIT), dt_v)
+			                         : controller->v_target;
+		}
+		/* 位置软限位的**单向速度门**：越过正限位只放行回转（v<=0），负限位同理。
+		 * CSV 没有位置目标，`p_des` 的钳位管不到它，靠这一条把行程封住；
+		 * CSP 的位置环本来就会被目标钳位拉回来，这里一般不动。
+		 * 用实测位置判方向，并且就地夹住 v_setpoint（= 斜坡状态），
+		 * 这样限位解除时不会从旧的正向设定值突然冲出去。 */
+		controller->v_setpoint = ml_pos_dir_gate(controller->v_setpoint,
+		                                         encoder->angle_multiturn * inv_gr,
+		                                         P_MIN, P_MAX);
+
 		controller->vel_err = controller->v_setpoint - v_meas;
-		controller->i_q_ref = ml_vel_pi(VEL_GAIN, VEL_INTEGRATOR_GAIN,
-		                                controller->i_cmd_max, &controller->vel_integ,
-		                                controller->v_setpoint, v_meas, dt_v);
+		{
+			/* 测速窗口在低速时被迫变长（见 position_sensor.c），滞后会吃掉相位
+			 * 余量，所以按滞后把速度环整体降压（kp 与 ki 同比例，零点位置不变）。
+			 * 高速时窗口只有 0.5~1 ms，缩放系数为 1，行为与原来一致。
+			 * 摩擦前馈走 ml_vel_pi_ff 的前馈口，参与限幅判断 */
+			float vg = VEL_GAIN;
+			float vig = VEL_INTEGRATOR_GAIN;
+			if (VEL_SCHED_EN) {
+				const float gs = ml_lag_gain_scale(OMEGA_C, encoder->vel_fast_lag);
+				vg *= gs;
+				vig *= gs;
+			}
+			const float i_ff = ml_friction_ff(FRIC_COULOMB, FRIC_VISCOUS, FRIC_EPS,
+			                                  controller->v_setpoint);
+			/* 帧里的 cur_limit 是**物理**电流上限；MTPA 下"SPM 等价 i_q"域还能多出
+			 * g 倍（同电流、更多转矩），所以限幅乘 mtpa_iq_scale()。再用 i_q_peak
+			 * 兜住 —— cur_limit 是按 I_MAX 钳的，温度降流后可能大于实际上限。
+			 * MTPA 未激活时 g=1 且 i_q_peak == i_max，行为与改动前逐位一致。实际 |I|
+			 * 仍由 commutate() 的 limit_norm 按物理 i_max 收口 */
+			float i_lim = controller->i_cmd_max*mtpa_iq_scale();
+			if(i_lim > controller->i_q_peak){ i_lim = controller->i_q_peak; }
+			controller->i_q_ref = ml_vel_pi_ff(vg, vig, i_lim,
+			                                   &controller->vel_integ,
+			                                   controller->v_setpoint, v_meas,
+			                                   i_ff, dt_v);
+		}
 		/* 推荐阈值随 pos_gain / inertia / i_max 变，跟着算一次（十几条浮点运算） */
 		update_pos_fault_suggest(controller);
 	}
@@ -376,4 +548,31 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 	 * 期间必须从外环保持值重新赋值，否则它会一拍接一拍地累加下去 */
 	controller->i_q_des = controller->i_q_ref;
 	controller->i_d_des = 0.0f;
+}
+
+/* 低速 dither：0 < |v_setpoint| < DITHER_V_MAX 时在 q 轴电流上叠一个高频正弦。
+ * 目的不是"让速度更准"，而是把静摩擦/Stribeck 负阻尼造成 stick-slip 的接触面
+ * 一直保持在动摩擦区（见 user_config.h 的 DITHER_* 注释）。幅值不参与速度环的
+ * 限幅判断，但会在 commutate() 里被 i_max 一起钳住。 */
+void motion_dither(ControllerStruct *controller)
+{
+	const float amp = DITHER_AMP;
+	if (!(amp > 0.0f)) { return; }
+	if (!(DITHER_FREQ > 1.0f)) { return; }
+	/* 只在外环（CSV/CSP）里注入：阻抗/MIT 模式的 v_setpoint 不是"运动指令" */
+	if (controller->ctrl_mode == CTRL_IMPEDANCE) { return; }
+	const float v = controller->v_setpoint;
+	const float va = (v > 0.0f) ? v : -v;
+	if (!(va > 0.0f) || (va > DITHER_V_MAX)) {
+		controller->dither_phase = 0;
+		return;
+	}
+	/* 相位累加器：f·2^32/40000 每拍。频率限在 [10, 5000] Hz */
+	float f = DITHER_FREQ;
+	if (f < 10.0f) { f = 10.0f; }
+	if (f > 5000.0f) { f = 5000.0f; }
+	controller->dither_phase += (uint32_t)(f * (4294967296.0f / 40000.0f));
+	float s, c;
+	sincos_lut((float)(controller->dither_phase >> 8) * (TWO_PI_F / 16777216.0f), &s, &c);
+	controller->i_q_des += amp * s;
 }

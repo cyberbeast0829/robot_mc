@@ -31,7 +31,9 @@ ep_status_t endpoint_handler(uint16_t id, ep_op_t op, ep_cbuf_t *in, ep_buf_t *o
 			}
 			return ep_put_u32(out, fake_value) ? EP_OK : EP_ERR_BAD_LEN;
 
-		case 2:		/* w：动作，只能写 */
+		case 2:		/* w：只写端点。生成的 handler 对 action 端点不再这样校验
+					 *    （读也会执行，见 gen_endpoints.py），这里只用来验证
+					 *    传输层把 EP_OP_READ 如实交给 handler。 */
 			if(op != EP_OP_WRITE){return EP_ERR_WRITE_ONLY;}
 			action_calls++;
 			return EP_OK;
@@ -118,7 +120,9 @@ static void test_write_readback(void){
 	CHECK(fake_value == v);
 }
 
-static void test_action_read_does_not_execute(void){
+/* 读请求必须以 EP_OP_READ 到达 handler：标量只写端点靠它拒绝读。动作端点是否
+ * 接受读由 handler 自己决定（生成代码对 action 是放行的，见 gen_endpoints.py）。 */
+static void test_read_op_flag_delivered(void){
 	uint8_t req[32], resp[64];
 	int before = action_calls;
 	uint16_t n = build_request(req, 2, false, NULL, 0, 0, endpoint_json_crc);
@@ -177,16 +181,41 @@ static void test_no_reply_and_short(void){
 	CHECK(!endpoint_process(raw, 4, resp, sizeof(resp), &out));
 }
 
+static void test_u64_codec(void){
+	/* 8 字节小端：序列号/UID 这类不参与控制的整数 */
+	uint8_t buf[16];
+	ep_buf_t out = { buf, buf + sizeof(buf) };
+	uint64_t v = 0x0123456789ABCDEFull;
+	uint64_t back = 0;
+	ep_cbuf_t in;
+
+	CHECK(ep_put_u64(&out, v));
+	CHECK(out.begin == buf + 8);
+	CHECK(buf[0] == 0xEF && buf[1] == 0xCD && buf[7] == 0x01);
+
+	in.begin = buf; in.end = buf + 8;
+	CHECK(ep_get_u64(&in, &back));
+	CHECK(back == v);
+	CHECK(in.begin == in.end);
+
+	/* 空间不足时必须失败且不动游标 */
+	in.begin = buf; in.end = buf + 7;
+	back = 0;
+	CHECK(!ep_get_u64(&in, &back));
+	CHECK(in.begin == buf);
+}
+
 int main(void){
 	test_descriptor_probe();
 	test_read();
 	test_write_readback();
-	test_action_read_does_not_execute();
+	test_read_op_flag_delivered();
 	test_action_write();
 	test_action_with_arg();
 	test_version_mismatch();
 	test_truncate_to_want();
 	test_no_reply_and_short();
+	test_u64_codec();
 
 	if(failures){
 		printf("test_endpoint_proto: %d failure(s)\n", failures);

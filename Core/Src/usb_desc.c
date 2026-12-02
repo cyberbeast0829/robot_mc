@@ -35,6 +35,7 @@
 
 /* Includes ------------------------------------------------------------------*/
 #include "usbfsd_lib.h"
+#include "n32h47x_48x_dbg.h"
 #include "usb_desc.h"
 
 /* USB Standard Device Descriptor */
@@ -48,12 +49,12 @@ const uint8_t Virtual_Com_Port_DeviceDescriptor[] =
     0x02,   /* bDeviceSubClass: Common Class */
     0x01,   /* bDeviceProtocol: Interface Association Descriptor */
     0x40,   /* bMaxPacketSize0 */
-    0x09,   /* idVendor (0x1209) */
-    0x12,
-    0x42,   /* idProduct = 0x4342 ("CB" = CyberBeast) */
-    0x43,
-    0x00,
-    0x03,   /* bcdDevice = 2.00 */
+    0xD0,   /* idVendor  = 0x16D0 (CANable 2.0) */
+    0x16,
+    0x7E,   /* idProduct = 0x117E (CANable 2.0) */
+    0x11,
+    0x01,
+    0x02,   /* bcdDevice = 2.01 */
     1,              /* Index of string descriptor describing manufacturer */
     2,              /* Index of string descriptor describing product */
     3,              /* Index of string descriptor describing the device's serial number */
@@ -228,19 +229,31 @@ const uint8_t Virtual_Com_Port_StringProduct[VIRTUAL_COM_PORT_SIZ_STRING_PRODUCT
 {
     VIRTUAL_COM_PORT_SIZ_STRING_PRODUCT,          /* bLength */
     USB_STRING_DESCRIPTOR_TYPE,        /* bDescriptorType */
-    /* Product name: "CyberBeast CBA" */
-    'C', 0, 'y', 0, 'b', 0, 'e', 0, 'r', 0, 'B', 0, 'e', 0, 'a', 0, 
-    's', 0, 't', 0, ' ', 0, 'C', 0, 'B', 0, 'A', 0
+    /* Product name: "CyberBeast CANable" */
+    'C', 0, 'y', 0, 'b', 0, 'e', 0, 'r', 0, 'B', 0, 'e', 0, 'a', 0,
+    's', 0, 't', 0, ' ', 0, 'C', 0, 'A', 0, 'N', 0, 'a', 0, 'b', 0,
+    'l', 0, 'e', 0
 };
 
-uint8_t Virtual_Com_Port_StringSerial[VIRTUAL_COM_PORT_SIZ_STRING_SERIAL] =
+/* 运行时由 Virtual_Com_Port_BuildSerial() 从芯片 UID 填 24 位十六进制。
+ * 运行时生成而不是固定字符串，避免同一台 PC 上多块板子的设备实例冲突。 */
+uint8_t Virtual_Com_Port_StringSerial[VIRTUAL_COM_PORT_SIZ_STRING_SERIAL];
+
+void Virtual_Com_Port_BuildSerial(void)
 {
-    VIRTUAL_COM_PORT_SIZ_STRING_SERIAL,           /* bLength */
-    USB_STRING_DESCRIPTOR_TYPE,                   /* bDescriptorType */
-    'C', 0, 'B', 0, 'A', 0, '.', 0, 'C', 0, 'y', 0, 'b', 0, 'e', 0, 
-    'r', 0, 'B', 0, 'e', 0, 'a', 0, 's', 0, 't', 0, '.', 0, 'c', 0, 
-    'n', 0
-};
+    static const char digits[] = "0123456789ABCDEF";
+    uint8_t uid[12];
+    GetUID(uid);
+
+    Virtual_Com_Port_StringSerial[0] = VIRTUAL_COM_PORT_SIZ_STRING_SERIAL;
+    Virtual_Com_Port_StringSerial[1] = USB_STRING_DESCRIPTOR_TYPE;
+    for (uint8_t i = 0; i < 12u; i++) {
+        Virtual_Com_Port_StringSerial[2u + i * 4u]      = (uint8_t)digits[(uid[i] >> 4) & 0x0Fu];
+        Virtual_Com_Port_StringSerial[2u + i * 4u + 1u] = 0;
+        Virtual_Com_Port_StringSerial[2u + i * 4u + 2u] = (uint8_t)digits[uid[i] & 0x0Fu];
+        Virtual_Com_Port_StringSerial[2u + i * 4u + 3u] = 0;
+    }
+}
 
 uint8_t Virtual_Com_Port_StringComIntfc[VIRTUAL_COM_PORT_SIZ_STRING_COM_INTFC] =
 {

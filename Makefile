@@ -164,6 +164,13 @@ HOSTTEST = $(BUILD_DIR)/test_prefs_codec
 HOSTTEST_CAN = $(BUILD_DIR)/test_can_cyberbeast
 HOSTTEST_MOTION = $(BUILD_DIR)/test_motion_law
 HOSTTEST_EP = $(BUILD_DIR)/test_endpoint_proto
+HOSTTEST_GEAR = $(BUILD_DIR)/test_dual_gear
+HOSTTEST_COG = $(BUILD_DIR)/test_cogging
+HOSTTEST_SCOPE = $(BUILD_DIR)/test_scope_law
+HOSTTEST_IPH = $(BUILD_DIR)/test_phase_current
+HOSTTEST_DTC = $(BUILD_DIR)/test_dtc_comp
+HOSTTEST_MTPA = $(BUILD_DIR)/test_mtpa
+HOSTTEST_SLCAN = $(BUILD_DIR)/test_slcan_codec
 
 hosttest: $(BUILD_DIR)
 	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_prefs_codec.c Core/Src/prefs_codec.c -lm -o $(HOSTTEST)
@@ -172,8 +179,33 @@ hosttest: $(BUILD_DIR)
 	./$(HOSTTEST_CAN)
 	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_motion_law.c -lm -o $(HOSTTEST_MOTION)
 	./$(HOSTTEST_MOTION)
+	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_dual_gear.c -lm -o $(HOSTTEST_GEAR)
+	./$(HOSTTEST_GEAR)
+	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_cogging.c -lm -o $(HOSTTEST_COG)
+	./$(HOSTTEST_COG)
+	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_scope_law.c -lm -o $(HOSTTEST_SCOPE)
+	./$(HOSTTEST_SCOPE)
+	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_phase_current.c -lm -o $(HOSTTEST_IPH)
+	./$(HOSTTEST_IPH)
+	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_dtc_comp.c -lm -o $(HOSTTEST_DTC)
+	./$(HOSTTEST_DTC)
+	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_mtpa.c -lm -o $(HOSTTEST_MTPA)
+	./$(HOSTTEST_MTPA)
 	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_endpoint_proto.c Core/Src/endpoint.c -lm -o $(HOSTTEST_EP)
 	./$(HOSTTEST_EP)
+	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_slcan_codec.c Core/Src/slcan_codec.c -o $(HOSTTEST_SLCAN)
+	./$(HOSTTEST_SLCAN)
+
+# 上位机侧的 CAN 传输（rmc 包）：用 python-can 的 virtual 总线模拟设备，
+# 不需要硬件/适配器，但要 `pip install python-can`（所以不并进 hosttest）。
+# tools/mc_ep.py 已经是转发到 rmc 的 shim，所以这条覆盖的就是 rmc 的实现。
+hosttest-py:
+	$(PYTHON) tools/test_mc_ep_can.py
+
+# rmc 包（tools/rmc，PyPI: robotmc）自己的测试：描述符/分片读写/属性树/tab 补全。
+# 需要 `pip install pytest python-can`。
+hosttest-rmc:
+	$(PYTHON) -m pytest -q tools/rmc/tests
 
 ######################################
 # flash
@@ -187,6 +219,11 @@ hosttest: $(BUILD_DIR)
 # Alternative probes (both installed here) are provided too:
 #     make flash-pyocd                     (override PYOCD_TARGET)
 #     make flash-openocd                   (override OPENOCD_ARGS)
+#
+# The application links at 0x08008000 (the first 32 KB hold the OpenBootloader),
+# so the .hex already carries that address.  For the chunked/verified flashing
+# path use tools/flash_jlink.py (default base 0x08008000; --base 0x08000000 when
+# flashing the bootloader itself).
 ######################################
 JLINK_EXE    ?= JLink
 JLINK_DEVICE ?= N32H473CE
@@ -216,4 +253,4 @@ clean:
 
 -include $(OBJECTS:.o=.d)
 
-.PHONY: all clean flash flash-pyocd flash-openocd size endpoints endpoints-check check hosttest
+.PHONY: all clean flash flash-pyocd flash-openocd size endpoints endpoints-check check hosttest hosttest-py hosttest-rmc
