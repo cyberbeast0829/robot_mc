@@ -88,7 +88,9 @@ Two equivalent builds produce the same firmware:
   absolute position over USB CDC: `check|verify|powercycle|capture|zero|ratio`;
   `tools/blcan.py` drives the OpenBootloader over CAN for OTA: `sync|version|id|read|write|
   erase|go|upgrade` — usage in `tools/blcan_使用说明.md`; the integrated one-command
-  path is `rmc flash build/mit_h473.bin` (`tools/rmc/rmc/ota.py`, `make hosttest-rmc`).
+  path is `rmc flash build/mit_h473.bin` (`tools/rmc/rmc/ota.py`, `make hosttest-rmc`);
+  `rmc recover <fw> --wait 60` is the no-J-Link brick recovery (continuous SYNC across a
+  power cycle, then flash).
 - ⚠ **Flashing this board is unreliable at high SWD clocks** (bench, 2026-10-30): reads and
   programming silently corrupt at 5 MHz (Keil default) and even 1 MHz, J-Link's own
   `Verify` fails at random addresses, and the device then keeps running the **old image** —

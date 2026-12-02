@@ -1058,6 +1058,8 @@ rmc --channel COM3 flash build/mit_h473.bin --no-enter
   `action.idle_mode`，标定进行中则直接报错），约 0.8 s 后按 bootloader 的固定
   **500 kbit/s、Classic** 握手，只擦镜像覆盖的页、分块写入并逐块回读，最后跳回 App
   并重新连上核对 `system.fw_version_*` / `system.prefs_loaded`。
+- 连不上 App（上次升级失败后停在 bootloader、或从坏镜像启动）时，`rmc flash` 会
+  **自动按 bootloader 继续**；写入/回读校验丢帧会自动重新握手、重试当前块。
 - `--addr` 只对 `.bin` 必需（默认 `0x08008000`）；`.hex` 自带段地址，一般不要传
   `--addr`（传了会压平成从该地址开始的连续镜像）。
 - 后端和其它命令一致（slcan/pcan/socketcan/gs_usb/kvaser/…）。**socketcan 要自己
@@ -1073,9 +1075,12 @@ rmc --channel COM3 flash build/mit_h473.bin --no-enter
 - 升级完核对 `system.fw_version_*` 与 `system.prefs_loaded`，并确认 `config.*` 还在
   （见上一节）。
 - **变砖恢复**：app 区写坏也能救——bootloader 在 `0x08000000`，OTA/擦 app 都不会碰它。
-  用 `rmc --channel COM3 flash build/mit_h473.bin --no-enter --wait 30`，提示时给板子
-  上电/复位（bootloader 只有 200 ms 握手窗口）；也可以用低层工具
-  `tools/blcan.py sync` 循环发 SYNC。
+  用 `rmc --channel COM3 recover build/mit_h473.bin --wait 60`：它不连 App，只按
+  bootloader 的 500 kbit/s 持续发 SYNC，每 2 s 提示一次，这时给板子上电/按复位，
+  抓到 bootloader 复位后 200 ms 的握手窗口就直接刷完并跳回 App。**只要 bootloader
+  还在就不需要 J-Link。** 不给固件（`rmc … recover --wait 60`）则只把设备停在
+  bootloader 里，随后可以再 `rmc flash <固件> --no-enter`。
+  低层工具 `tools/blcan.py sync` 循环发 SYNC 也可以，但 `rmc recover` 是它的自动化版。
 - 低层工具/诊断命令见 [`tools/blcan_使用说明.md`](../tools/blcan_使用说明.md)；
   协议契约（握手 ID、IWDG 喂狗、擦除范围）见 `docs/DEV.md`。
 

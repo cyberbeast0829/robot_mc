@@ -1,5 +1,22 @@
 # 变更记录
 
+## 0.3.1
+
+- **变砖恢复**：新增 `rmc recover [固件] [--wait S]`（默认 60 s）——不连 App，
+  只按 bootloader 的 500 kbit/s 持续发 SYNC（每 ~150 ms 一次，覆盖复位后
+  200 ms 的握手窗口），提示时给板子上电/复位；给了固件就直接刷完并跳回 App。
+  台架反馈的"升级失败后再也连不上、只能用 J-Link"就是缺这条路径（bootloader
+  永远不参与擦写，所以它一直可用）。
+- `rmc flash` 健壮性：
+  - 连不上 App 时自动改按 bootloader 继续（上次升级失败后的典型状态），不再
+    直接报错退出；
+  - 写入/回读校验丢帧（例如 `等待 CAN 帧超时（期望 ID 0x000, 0x011）`）会自动
+    重新握手并重试当前块，只有 bootloader 彻底不应答才失败；
+  - 回读校验块改为 64 字节，减少适配器在长帧突发里丢帧；
+  - `--wait` 默认在“没进过 App”时自动等 15 s，失败时打印 `rmc recover` 提示。
+- shell `flash()`：进入 bootloader 失败时提示 `flash(fw, enter=False, wait=60)`，
+  默认等待规则与 CLI 一致。
+
 ## 0.3.0
 
 - 内置 **CAN OTA 固件升级**：`rmc flash FILE` 一条命令完成

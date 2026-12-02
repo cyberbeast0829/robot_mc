@@ -2353,6 +2353,8 @@ bootloader 契约（bootloader 是独立仓库 OpenBootloader 的固件，App �
   （`timeout waiting for CAN frame (expected_ids=[0, 68])`），bootloader 会掉出升级
   模式，直接重跑 upgrade 还是失败。先发一轮 `SYNC`（`blcan.py sync`，或连续打
   `0x128`/`0x7F`）把它重新拉回升级模式，再跑 `upgrade` 即可。
+  `rmc recover <固件> --wait 60` 就是这一步的自动化版：持续发 SYNC + 提示复位，
+  抓到握手后直接刷；`rmc flash` 写入/校验丢帧时也会自动重新握手重试当前块。
   （2026-11-23 连续刷 6 次全部命中这个模式：`enter_bootloader_mode` → `upgrade`
   必在第一个 erase 超时 → `sync` → 再 `upgrade` 必成功。所以脚本里就把这一步做成
   "失败就 sync + 重试一次"；`rmc flash` 已内置这个重试。）

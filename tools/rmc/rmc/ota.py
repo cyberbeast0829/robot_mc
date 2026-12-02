@@ -49,6 +49,16 @@ APP_BASE = 0x08008000           # 32 KB 的 OpenBootloader 之后
 APP_END = 0x0807C000            # 配置页 A 的起点（app 区到 0x0807BFFF）
 
 RESET_SETTLE = 0.8              # enter_bootloader 应答后多久认为 App 已经停住
+VERIFY_BLOCK = 64               # 回读校验的块大小：帧突发越长越容易被适配器丢帧
+RECOVERY_WAIT = 15.0            # 连不上 App 时自动改按 bootloader 恢复的等待秒数
+
+# 写入/校验途中断线时的统一提示：bootloader 还在，不需要 J-Link。
+LEFT_BOOTLOADER_HINT = (
+    "\n  设备可能已经离开升级模式（bootloader 跳去跑坏镜像了），也可能只是丢了一帧。\n"
+    "  按提示给板子上电/复位，然后：\n"
+    "    rmc recover <固件> --wait 60\n"
+    "  这条命令会一直发 SYNC，等着抓 bootloader 每次复位后 200 ms 的握手窗口，"
+    "不需要 J-Link。")
 
 
 class BootloaderError(EpError):
@@ -493,6 +503,54 @@ def _erase_with_retry(client: Bootloader, pages: Sequence[int],
                           "或断电重进 bootloader" % last)
 
 
+def _resync(client: Bootloader, log: Log, attempts: int = 2) -> bool:
+    """写入/校验出错后尝试重新握手；设备已经离开升级模式时返回 False。"""
+    for _ in range(max(1, attempts)):
+        try:
+            client.sync()
+            log("重新握手成功，继续 …")
+            return True
+        except BootloaderError:
+            time.sleep(0.05)
+    return False
+
+
+def _write_chunk(client: Bootloader, address: int, part: bytes, log: Log) -> None:
+    for attempt in range(2):
+        try:
+            client.write_memory(address, part)
+            return
+        except BootloaderError as error:
+            if attempt or not _resync(client, log):
+                raise BootloaderError(
+                    "写入 0x%08X 失败：%s%s" % (address, error, LEFT_BOOTLOADER_HINT))
+            log("重试写入 0x%08X …" % address)
+
+
+def _verify_chunk(client: Bootloader, address: int, expected: bytes,
+                  log: Log) -> None:
+    detail = "读回数据不一致"
+    for attempt in range(2):
+        actual = None
+        try:
+            actual = client.read_memory(address, len(expected))
+        except BootloaderError as error:
+            detail = "读取超时（%s）" % error
+        if actual == expected:
+            return
+        if actual is not None:
+            for index, (got, want) in enumerate(zip(actual, expected)):
+                if got != want:
+                    detail = ("读回 0x%02X，期望 0x%02X @ 0x%08X"
+                              % (got, want, address + index))
+                    break
+        log("校验 0x%08X 失败（%s）%s"
+            % (address, detail, "，重新握手后重试 …" if attempt == 0 else ""))
+        if attempt == 0 and not _resync(client, log):
+            break
+    raise BootloaderError("回读校验失败：%s%s" % (detail, LEFT_BOOTLOADER_HINT))
+
+
 def upgrade(firmware: str, *, bus=None,
             interface: str = DEFAULT_CAN_INTERFACE,
             channel: Optional[str] = None, tty_baudrate: int = 115200,
@@ -500,17 +558,21 @@ def upgrade(firmware: str, *, bus=None,
             pages: Optional[Sequence[int]] = None, chunk_size: int = 256,
             verify: bool = True, go_addr: Optional[int] = APP_BASE,
             timeout: float = 1.5, erase_timeout: float = 120.0,
-            sync_attempts: int = 3, log: Optional[Log] = None,
+            verify_block: int = VERIFY_BLOCK, sync_attempts: int = 3,
+            log: Optional[Log] = None,
             app_base: int = APP_BASE, app_end: int = APP_END) -> Dict:
     """擦除 + 分块写 + 回读校验 + 跳转，一次完整的 OTA。
 
     `bus` 为 None 时按 `interface`/`channel` 自己开一条 500 kbit/s 总线并负责关闭。
     `erase`：``auto``（按镜像覆盖的页）/ ``pages``（用 `pages`）/ ``none``。
+    写入和校验遇到丢帧会自动重新握手并重试当前块；真的掉了升级模式才抛错。
     返回 ``{"firmware", "bytes", "pages", "verified", "go_addr", "elapsed"}``。
     """
     log = log or _no_log
     if not 1 <= chunk_size <= 256:
         raise EpError("--chunk-size 必须是 1..256")
+    if not 1 <= verify_block <= 256:
+        raise EpError("verify_block 必须是 1..256")
     if erase not in ("auto", "pages", "none"):
         raise EpError("未知的擦除模式: %r" % (erase,))
 
@@ -557,7 +619,7 @@ def upgrade(firmware: str, *, bus=None,
             address = segment.address
             for offset in range(0, len(segment.data), chunk_size):
                 part = segment.data[offset:offset + chunk_size]
-                client.write_memory(address, part)
+                _write_chunk(client, address, part, log)
                 address += len(part)
                 written += len(part)
                 percent = 100.0 * written / total
@@ -566,21 +628,14 @@ def upgrade(firmware: str, *, bus=None,
                     log("写入 %d/%d 字节（%.0f%%）" % (written, total, percent))
 
         if verify:
-            log("回读校验 …")
+            log("回读校验 …（%d 字节/块）" % verify_block)
             checked = 0
             reported = -5.0
             for segment in segments:
                 address = segment.address
-                for offset in range(0, len(segment.data), chunk_size):
-                    expected = segment.data[offset:offset + chunk_size]
-                    actual = client.read_memory(address, len(expected))
-                    if actual != expected:
-                        for index, (got, want) in enumerate(zip(actual, expected)):
-                            if got != want:
-                                raise BootloaderError(
-                                    "校验失败 @ 0x%08X：读回 0x%02X，期望 0x%02X"
-                                    % (address + index, got, want))
-                        raise BootloaderError("校验失败 @ 0x%08X" % address)
+                for offset in range(0, len(segment.data), verify_block):
+                    expected = segment.data[offset:offset + verify_block]
+                    _verify_chunk(client, address, expected, log)
                     address += len(expected)
                     checked += len(expected)
                     percent = 100.0 * checked / total
@@ -602,7 +657,8 @@ def upgrade(firmware: str, *, bus=None,
 
 __all__ = [
     "APP_BASE", "APP_END", "PAGE_SIZE", "FLASH_BASE", "BOOTLOADER_BITRATE",
-    "SYNC_ID", "RESET_SETTLE", "BootloaderError", "Bootloader", "FirmwareSegment",
+    "SYNC_ID", "RESET_SETTLE", "VERIFY_BLOCK", "RECOVERY_WAIT",
+    "LEFT_BOOTLOADER_HINT", "BootloaderError", "Bootloader", "FirmwareSegment",
     "load_firmware", "parse_intel_hex", "validate_image", "validate_pages",
     "pages_for", "parse_page_list", "open_bootloader_bus", "wait_for_sync",
     "enter_bootloader", "upgrade",

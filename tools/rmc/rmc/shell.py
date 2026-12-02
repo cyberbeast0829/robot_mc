@@ -87,6 +87,7 @@ HELP_TEXT = """\
   restore(file, ...)    回写 JSON（默认 dry-run）
   save(device=None)     调用 action.save（写 flash）
   flash("build/x.bin")  CAN OTA 升级（进 bootloader → 擦/写/校验 → 跳回 App）
+  flash("build/x.bin", enter=False, wait=60)   设备已停在 bootloader / 变砖恢复
   plot("m0.telemetry.position", window=10)  实时曲线（需 matplotlib）
 
 示例：
@@ -508,15 +509,15 @@ def build_namespace(session, live_ns):
         if not session.select(device).save():
             print("固件没有 action.save。")
 
-    def flash(firmware, device=None, wait=0.0, verify=True, go_addr=None,
+    def flash(firmware, device=None, wait=None, verify=True, go_addr=None,
               enter=True, interface=None, channel=None, tty_baudrate=None,
               **kwargs):
         """CAN OTA：进 bootloader → 擦/写/校验 → 跳回 App。
 
         会先停掉后台发现、断开所有设备并关掉共享 CAN 总线（bootloader 固定
         500 kbit/s，同一个适配器不能同时按 App 速率开着），升级完自动恢复。
-        没有已连接设备时用 interface/channel（或 shell 的 --interface/--channel），
-        配合 enter=False 刷已经停在 bootloader 里的板子（变砖恢复）。
+        设备已经停在 bootloader（上次升级失败/变砖）时用
+        ``flash(fw, enter=False, wait=60)``，或命令行 ``rmc recover``。
         """
         target = session.select(device) if (device is not None or session.device) else None
         if target is not None:
@@ -562,18 +563,26 @@ def build_namespace(session, live_ns):
             monitor.stop()
         try:
             if enter:
-                ota.enter_bootloader(target, log=print)
+                try:
+                    ota.enter_bootloader(target, log=print)
+                except EpError as error:
+                    print("进入 bootloader 失败：%s" % error)
+                    print("如果设备已经停在 bootloader（上次升级失败/变砖）："
+                          "flash(%r, enter=False, wait=60)" % firmware)
+                    raise
             for name in [name for name, _device in session.snapshot()]:
                 session.disconnect(name)
                 live_ns()[name] = _NoDevice(name)
             session.can_manager.close()
             if enter:
                 time.sleep(ota.RESET_SETTLE)
+            if wait is None:
+                wait = 0.0 if enter else ota.RECOVERY_WAIT
             bus = ota.open_bootloader_bus(interface, channel, tty_baudrate,
                                          log=print)
             try:
                 if wait and not ota.wait_for_sync(bus, wait, log=print):
-                    raise EpError("在 %.1f s 内没有收到 SYNC ACK：确认设备停在 "
+                    raise EpError("在 %.0f s 内没有收到 SYNC ACK：确认设备停在 "
                                   "bootloader、通道正确" % wait)
                 return ota.upgrade(firmware, bus=bus, verify=verify,
                                    go_addr=jump, log=print, **kwargs)

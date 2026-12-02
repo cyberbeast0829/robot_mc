@@ -56,7 +56,7 @@ FD 下仲裁域由固件固定在 1 Mbit/s（`--bitrate` 保持 1000000），`--
 
 ```bash
 $ rmc
-rmc 0.3.0 — robot_mc endpoint tool (protocol 2)
+rmc 0.3.1 — robot_mc endpoint tool (protocol 2)
 ✓ 已连接 m0 | serial=0x0123456789ABCDEF | fw=1.0.6.2 | hw=4.2.89 | slcan COM3，1000000 bit/s（Classic） | 261 endpoints | CRC 0x5A31
 m0.<TAB> 补全；输入 help() 查看用法，exit 退出。
 
@@ -120,6 +120,7 @@ m0.<TAB> 补全；输入 help() 查看用法，exit 退出。
 | `rmc liveplotter NAME... [--window S] [--rate HZ]` | 实时曲线（需 `robotmc[plot]`） |
 | `rmc bench [--enable] [--profile hold\|sine\|step]` | 单关节实时台架：帧级控制 + 伺服环 + 时延统计（见下） |
 | `rmc flash FILE [--addr A] [--erase auto\|pages\|none] [--no-verify] [--no-enter] [--wait S]` | CAN OTA 升级：进 OpenBootloader → 擦/写/校验 → 跳回 App（见下） |
+| `rmc recover [FILE] [--wait S]` | 变砖恢复：只按 bootloader 的 500 kbit/s 持续发 SYNC，抓到握手后（可选）刷机 |
 | `rmc version` / `--version` | 版本 |
 
 连接选项（可写在子命令前或后）：
@@ -226,8 +227,9 @@ rmc --channel COM7 flash build/mit_h473.bin --no-enter
 # Keil 产物自带地址，不用 --addr
 rmc --channel COM7 flash Keil/Objects/mit_h473.hex
 
-# 变砖恢复：先开始重试 SYNC，再给板子上电/复位（bootloader 只有 200 ms 握手窗口）
-rmc --channel COM7 flash build/mit_h473.bin --no-enter --wait 30
+# 变砖恢复（App 起不来、连不上、或上次升级半途失败）：
+# 持续发 SYNC，等 bootloader 每次复位后 200 ms 的握手窗口，抓到就直接刷
+rmc --channel COM7 recover build/mit_h473.bin --wait 60
 ```
 
 | 选项 | 说明 |
@@ -239,7 +241,7 @@ rmc --channel COM7 flash build/mit_h473.bin --no-enter --wait 30
 | `--no-verify` | 跳过逐块回读（默认校验，不建议关） |
 | `--go-addr A` | 升级后跳转地址，默认 `0x08008000`；`0` = 停在 bootloader |
 | `--no-enter` | 不连 App、不发 `enter_bootloader_mode` |
-| `--wait S` | 进 bootloader 后持续重试 SYNC 的秒数（变砖恢复） |
+| `--wait S` | 等 bootloader 握手的秒数。默认：进过 App 时不等；连不上 App / `--no-enter` 时自动等 15 s（`0` = 不等） |
 | `--erase-timeout S` | 擦除 ACK 超时，默认 120 s |
 | `--no-check` | 跳转后不重新连 App 核对 |
 
@@ -257,7 +259,15 @@ rmc --channel COM7 flash build/mit_h473.bin --no-enter --wait 30
 - `.hex` **保留文件里的段地址**（有空洞也不会压平）；只有在显式给 `--addr` 时才
   会把它合并成从该地址开始的连续镜像。`.bin` 默认 `0x08008000`。
 - 刚进 bootloader 后**第一个 erase 常 ACK 超时**（bootloader 掉出升级模式），工具会
-  自动重新 SYNC 再擦一次；仍失败就加 `--wait` 并给板子上电/复位。
+  自动重新 SYNC 再擦一次；写入/回读校验遇到丢帧（例如
+  `等待 CAN 帧超时（期望 ID 0x000, 0x011）`）也会**重新握手并重试当前块**，不会
+  直接把整次升级判死。
+- `rmc flash` 如果**连不上 App**（典型状态：上次升级失败后设备停在 bootloader，
+  或已从坏镜像启动），会自动改按 bootloader 继续；失败时打印 `rmc recover` 提示。
+- **变砖恢复**（App 起不来、连不上，工具一直报 SYNC 超时）：`rmc recover <固件>`
+  ——它不连 App，只按 500 kbit/s 持续发 SYNC，每 2 s 提示一次；这时给板子上电/
+  按复位，抓到 bootloader 复位后 200 ms 的握手窗口就直接刷。不给固件则只把设备
+  停在 bootloader 里。**只要 bootloader 还在（OTA 永远不碰它），就不需要 J-Link。**
 - 返回码：`0` 成功；`1` 写入完成但升级后自检失败（连不上 App 或
   `prefs_loaded=false`）；`2` 失败（未写入 / 校验失败）。
 - 升级**只擦 app 区**，参数/零点/标定 LUT 都保留。升级后核对
@@ -267,7 +277,7 @@ rmc --channel COM7 flash build/mit_h473.bin --no-enter --wait 30
 
 ```python
 >>> flash("build/mit_h473.bin")            # App 在跑：自动进 bootloader
->>> flash("build/mit_h473.bin", wait=20)   # 变砖恢复（提示时上电）
+>>> flash("build/mit_h473.bin", enter=False, wait=60)   # 已在 bootloader / 变砖恢复
 ```
 
 Python 库：
@@ -290,8 +300,9 @@ dev.close()
   完整错误。显式 `--interface/--channel` 时不会再扫 USB，作为 CAN 通道打开的串口
   也不会被当 CDC 重复打开。
 - **`rmc --usb` 报“找不到 USB 设备 1209:4342”**：装的是 PyPI 上的旧版 `robotmc
-  0.2.0`。1.1.0 固件的 VID/PID 已经是 `0x16D0:0x117E`；安装仓库内的 0.2.1：
-  `pip install -e tools/rmc`。MI_02 用 Zadig 绑定 WinUSB/libusb 后即可 `rmc --usb`。
+  0.2.0`。1.1.0 固件的 VID/PID 已经是 `0x16D0:0x117E`；升级到 0.3.1 及以上：
+  `pip install -U robotmc`（或仓库内 `pip install -e tools/rmc`）。MI_02 用 Zadig
+  绑定 WinUSB/libusb 后即可 `rmc --usb`。
 - **外部 SLCAN（canable2-fw）能发不能收 / 时好时坏**：确认 `config.can_baud`
   与 `--bitrate` 一致；如果之前把适配器关掉过，控制器可能已经到 error-passive
   （`telemetry.can_tec` ≈128）甚至 bus-off（≈248），用 `rmc --usb call
@@ -387,7 +398,7 @@ python tools/mc_ep.py --can --interface udp_multicast \
 python -m build
 python -m venv .venv-rmc
 .venv-rmc\Scripts\activate            # Linux: source .venv-rmc/bin/activate
-pip install dist/robotmc-0.3.0-py3-none-any.whl   # 版本号按 dist/ 里的实际文件
+pip install dist/robotmc-0.3.1-py3-none-any.whl   # 版本号按 dist/ 里的实际文件
 rmc --version
 ```
 

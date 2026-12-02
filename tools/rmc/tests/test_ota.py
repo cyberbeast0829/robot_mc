@@ -31,6 +31,9 @@ class FakeBootloader:
         self.go_addr = None
         self.fail_first_erase = False
         self.corrupt_reads = False
+        self.drop_next_write = False
+        self.drop_next_read = False
+        self.go_away_after_write_drop = False
         self.extended_frames = 0
         self._erase_pending = None
         self._erase_pages = []
@@ -94,6 +97,13 @@ class FakeBootloader:
 
         if can_id == ota.CMD_WRITE_MEMORY and self._write_pending is None \
                 and len(data) == 5:
+            if self.drop_next_write:
+                # 台架现象：bootloader 掉出升级模式，命令没人应答
+                self.drop_next_write = False
+                self.synced = False
+                if self.go_away_after_write_drop:
+                    self._stop = True     # 连 SYNC 也不再回（跳去跑坏镜像了）
+                return
             self._write_pending = {
                 "addr": int.from_bytes(data[:4], "big"),
                 "size": data[4] + 1,
@@ -115,6 +125,11 @@ class FakeBootloader:
             return
 
         if can_id == ota.CMD_READ_MEMORY and len(data) == 5:
+            if self.drop_next_read:
+                # 台架现象：读回时丢帧/掉出升级模式 → 客户端超时
+                self.drop_next_read = False
+                self.synced = False
+                return
             address = int.from_bytes(data[:4], "big")
             size = data[4] + 1
             self._send(can_id, bytes([ACK]))
@@ -331,6 +346,73 @@ def test_upgrade_rejects_erase_pages_outside_app_area(tmp_path, pages):
         device_bus.shutdown()
 
 
+def test_upgrade_retries_write_after_bootloader_dropout(tmp_path):
+    """写入途中断线（bootloader 掉出升级模式）：重新握手后重试当前块。"""
+    channel = "rmc_ota_write_retry"
+    device_bus = can.Bus(interface="virtual", channel=channel)
+    fake = FakeBootloader(device_bus).start()
+    fake.drop_next_write = True
+    image = bytes(range(256)) * 2
+    path = tmp_path / "fw.bin"
+    path.write_bytes(image)
+    client_bus = _bus(channel)
+    messages = []
+    try:
+        result = ota.upgrade(str(path), bus=client_bus, timeout=0.2,
+                             log=messages.append)
+    finally:
+        client_bus.close()
+        fake.stop()
+        device_bus.shutdown()
+    start = ota.APP_BASE - ota.FLASH_BASE
+    assert result["verified"] is True
+    assert bytes(fake.memory[start:start + len(image)]) == image
+    assert any("重新握手成功" in message for message in messages)
+
+
+def test_upgrade_retries_verify_block_after_read_timeout(tmp_path):
+    """回读校验超时（台架上的 "期望 ID 0x000, 0x011"）：重新握手后重试该块。"""
+    channel = "rmc_ota_read_retry"
+    device_bus = can.Bus(interface="virtual", channel=channel)
+    fake = FakeBootloader(device_bus).start()
+    fake.drop_next_read = True
+    image = bytes(range(128))
+    path = tmp_path / "fw.bin"
+    path.write_bytes(image)
+    client_bus = _bus(channel)
+    messages = []
+    try:
+        result = ota.upgrade(str(path), bus=client_bus, timeout=0.2,
+                             log=messages.append)
+    finally:
+        client_bus.close()
+        fake.stop()
+        device_bus.shutdown()
+    start = ota.APP_BASE - ota.FLASH_BASE
+    assert result["verified"] is True
+    assert bytes(fake.memory[start:start + len(image)]) == image
+    assert any("校验 0x" in message and "重试" in message for message in messages)
+
+
+def test_upgrade_reports_left_bootloader_hint(tmp_path):
+    """bootloader 真的走了（连 SYNC 都不回）时给出 rmc recover 的提示。"""
+    channel = "rmc_ota_went_away"
+    device_bus = can.Bus(interface="virtual", channel=channel)
+    fake = FakeBootloader(device_bus).start()
+    fake.drop_next_write = True
+    fake.go_away_after_write_drop = True
+    path = tmp_path / "fw.bin"
+    path.write_bytes(bytes(64))
+    client_bus = _bus(channel)
+    try:
+        with pytest.raises(EpError) as info:
+            ota.upgrade(str(path), bus=client_bus, timeout=0.15, sync_attempts=1)
+        assert "rmc recover" in str(info.value)
+    finally:
+        client_bus.close()
+        device_bus.shutdown()
+
+
 def test_upgrade_rejects_image_below_app_area(tmp_path):
     channel = "rmc_ota_bad_image"
     device_bus = can.Bus(interface="virtual", channel=channel)
@@ -419,17 +501,23 @@ def test_wait_for_sync_times_out_without_device():
 
 # ---- 命令行 --------------------------------------------------------------
 
-def _cli_flash(channel, path, *extra):
+def _run_cli(argv):
     import io
-    from contextlib import redirect_stdout
+    from contextlib import redirect_stderr, redirect_stdout
 
     from rmc.cli import main
 
-    buffer = io.StringIO()
-    with redirect_stdout(buffer):
-        code = main(["--interface", "virtual", "--channel", channel,
-                     "flash", str(path), "--no-enter", "--no-check", *extra])
-    return code, buffer.getvalue()
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        code = main(argv)
+    return code, out.getvalue(), err.getvalue()
+
+
+def _cli_flash(channel, path, *extra):
+    code, output, _err = _run_cli(["--interface", "virtual", "--channel", channel,
+                                   "flash", str(path), "--no-enter", "--no-check",
+                                   *extra])
+    return code, output
 
 
 def test_cli_flash_no_enter(tmp_path):
@@ -449,6 +537,79 @@ def test_cli_flash_no_enter(tmp_path):
     start = ota.APP_BASE - ota.FLASH_BASE
     assert bytes(fake.memory[start:start + len(image)]) == image
     assert fake.go_addr is None          # --go-addr 0 = 不跳转
+
+
+def test_cli_flash_falls_back_to_bootloader_when_app_unreachable(tmp_path, monkeypatch):
+    """上次升级失败后设备停在 bootloader：flash 不能卡在“连 App”上。"""
+    channel = "rmc_ota_cli_fallback"
+    device_bus = can.Bus(interface="virtual", channel=channel)
+    fake = FakeBootloader(device_bus).start()
+    image = bytes(range(64))
+    path = tmp_path / "fw.bin"
+    path.write_bytes(image)
+    monkeypatch.setattr("rmc.cli.connect", lambda **kwargs: (_ for _ in ()).throw(
+        EpError("设备没有回应描述符请求")))
+    try:
+        code, out, _err = _run_cli(
+            ["--interface", "virtual", "--channel", channel, "flash", str(path),
+             "--no-check", "--go-addr", "0"])
+    finally:
+        fake.stop()
+        device_bus.shutdown()
+    assert code == 0
+    assert "连不上 App" in out
+    start = ota.APP_BASE - ota.FLASH_BASE
+    assert bytes(fake.memory[start:start + len(image)]) == image
+
+
+def test_cli_recover_flashes_device_stuck_in_bootloader(tmp_path):
+    channel = "rmc_ota_cli_recover"
+    device_bus = can.Bus(interface="virtual", channel=channel)
+    fake = FakeBootloader(device_bus).start()
+    image = bytes(range(96))
+    path = tmp_path / "fw.bin"
+    path.write_bytes(image)
+    try:
+        code, out, _err = _run_cli(
+            ["--interface", "virtual", "--channel", channel, "recover", str(path),
+             "--wait", "2", "--no-check", "--go-addr", "0"])
+    finally:
+        fake.stop()
+        device_bus.shutdown()
+    assert code == 0
+    assert "恢复模式" in out and "升级完成" in out
+    start = ota.APP_BASE - ota.FLASH_BASE
+    assert bytes(fake.memory[start:start + len(image)]) == image
+
+
+def test_cli_recover_without_firmware_stops_in_bootloader():
+    channel = "rmc_ota_cli_recover_only"
+    device_bus = can.Bus(interface="virtual", channel=channel)
+    fake = FakeBootloader(device_bus).start()
+    try:
+        code, out, _err = _run_cli(
+            ["--interface", "virtual", "--channel", channel, "recover",
+             "--wait", "2"])
+    finally:
+        fake.stop()
+        device_bus.shutdown()
+    assert code == 0
+    assert "bootloader 已接管" in out
+    assert fake.writes == []          # 只握手，没写 flash
+    assert fake.go_addr is None
+
+
+def test_cli_recover_times_out_with_hint():
+    channel = "rmc_ota_cli_recover_none"
+    device_bus = can.Bus(interface="virtual", channel=channel)
+    try:
+        code, _out, err = _run_cli(
+            ["--interface", "virtual", "--channel", channel, "recover",
+             "--wait", "0.4"])
+    finally:
+        device_bus.shutdown()
+    assert code == 2
+    assert "恢复提示" in err
 
 
 def test_cli_flash_requires_pages_for_pages_mode(tmp_path):

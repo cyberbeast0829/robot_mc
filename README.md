@@ -64,7 +64,7 @@ rmc --fd --data-bitrate 5000000 tree               # CAN FD 5M
 # 固件升级走 CAN OTA（OpenBootloader；只擦 app 区，参数/零点/标定保留）
 rmc --channel COM3 flash build/mit_h473.bin
 rmc --channel COM3 flash Keil/Objects/mit_h473.hex                  # Keil 产物自带地址
-rmc --channel COM3 flash build/mit_h473.bin --no-enter --wait 30    # 已在 bootloader / 变砖恢复
+rmc --channel COM3 recover build/mit_h473.bin --wait 60             # 变砖恢复（不需要 J-Link）
 ```
 
 `rmc flash` 支持上面所有后端（slcan/pcan/gs_usb/…）；**socketcan 需要先把接口
