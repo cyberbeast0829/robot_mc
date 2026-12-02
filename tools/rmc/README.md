@@ -75,6 +75,7 @@ m0.<TAB> 补全；输入 help() 查看用法，exit 退出。
 >>> devices()                    # 查看所有已连接设备
 >>> disconnect("m0")            # 断开后重连仍恢复 m0 名称
 >>> plot("m1.telemetry.position", window=10)
+>>> flash("build/mit_h473.bin") # CAN OTA 升级（进 bootloader → 擦/写/校验 → 跳回 App）
 ```
 
 - shell 启动时被动发现配置 CAN 通道上的活动节点，并扫描匹配 VID/PID 的 CDC、
@@ -118,6 +119,7 @@ m0.<TAB> 补全；输入 help() 查看用法，exit 退出。
 | `rmc restore FILE [--yes] [--save]` | 回写（默认 dry-run 显示 diff；`--yes` 写；`--save` 再写 flash） |
 | `rmc liveplotter NAME... [--window S] [--rate HZ]` | 实时曲线（需 `robotmc[plot]`） |
 | `rmc bench [--enable] [--profile hold\|sine\|step]` | 单关节实时台架：帧级控制 + 伺服环 + 时延统计（见下） |
+| `rmc flash FILE [--addr A] [--erase auto\|pages\|none] [--no-verify] [--no-enter] [--wait S]` | CAN OTA 升级：进 OpenBootloader → 擦/写/校验 → 跳回 App（见下） |
 | `rmc version` / `--version` | 版本 |
 
 连接选项（可写在子命令前或后）：
@@ -207,6 +209,80 @@ rmc bench --channel COM7 --enable --input-mode 5 --can-timeout 300 --save
 `--save` 会把当前配置写 flash（`system.save_status=1` 表示成功；门极必须关闭）。
 运行中如果 0.5 s 收不到反馈、或驱动器上报错误，会自动停止下发而不是继续盲发。
 
+## 固件升级（CAN OTA，`rmc flash`）
+
+固件分两段：`0x08000000` 起 32 KB 是 **OpenBootloader**，App 在 `0x08008000`。
+`rmc flash` 把 `tools/blcan.py` 的整套流程收进一条命令：让设备停在 bootloader
+（`action.enter_bootloader_mode`）→ 握手 → 按镜像擦页 → 分块写 → 回读校验 →
+跳回 App → 重新连上核对版本/配置。
+
+```bash
+# 一条命令升级（App 在跑时用这个，自动进 bootloader）
+rmc --channel COM7 flash build/mit_h473.bin
+
+# 已经在 bootloader 里（上次升级中断、或从串口菜单 'b' / blcan.py 进来的）
+rmc --channel COM7 flash build/mit_h473.bin --no-enter
+
+# Keil 产物自带地址，不用 --addr
+rmc --channel COM7 flash Keil/Objects/mit_h473.hex
+
+# 变砖恢复：先开始重试 SYNC，再给板子上电/复位（bootloader 只有 200 ms 握手窗口）
+rmc --channel COM7 flash build/mit_h473.bin --no-enter --wait 30
+```
+
+| 选项 | 说明 |
+|---|---|
+| `--addr A` | `.bin` 的加载地址，默认 `0x08008000`（`.hex` 自带地址） |
+| `--erase auto\|pages\|none` | `auto`（默认）只擦镜像覆盖的页；**没有**整片擦选项（会连 bootloader + 配置页一起没） |
+| `--pages 4,5` | `--erase pages` 时的页号 |
+| `--chunk-size N` | 写入块 1..256 字节，默认 256 |
+| `--no-verify` | 跳过逐块回读（默认校验，不建议关） |
+| `--go-addr A` | 升级后跳转地址，默认 `0x08008000`；`0` = 停在 bootloader |
+| `--no-enter` | 不连 App、不发 `enter_bootloader_mode` |
+| `--wait S` | 进 bootloader 后持续重试 SYNC 的秒数（变砖恢复） |
+| `--erase-timeout S` | 擦除 ACK 超时，默认 120 s |
+| `--no-check` | 跳转后不重新连 App 核对 |
+
+- bootloader **固定 500 kbit/s、Classic、11-bit 帧**，与 `config.can_baud` 无关；
+  `--bitrate/--fd/--data-bitrate` 只用于升级前连 App。工具会先关掉 App 速率的总线
+  再开 500 kbit/s（两个速率同时在线上会把 FDCAN 打进 bus-off），升级完才重新连 App。
+- **后端**：和其它命令一样支持 python-can 的全部后端（`--interface slcan|pcan|
+  socketcan|gs_usb|kvaser|vector|…`），500 kbit/s 由工具在后端构造时设置。
+  **socketcan 例外**——它的速率归内核管（python-can 只收发），需要先
+  `sudo ip link set can0 down && sudo ip link set can0 up type can bitrate 500000`；
+  App（默认 1 Mbit/s）与 bootloader 速率不同时一条命令切不过去，工具会直接提示分两步：
+  `rmc … call action.enter_bootloader_mode` → 改 `ip link` → `rmc … flash … --no-enter`。
+- 镜像必须落在 `0x08008000..0x0807BFFF`，超出范围直接拒绝（bootloader 或配置页
+  擦掉就只能用 J-Link 重烧）；`--erase pages` 的手工页表同样只接受 App 区页。
+- `.hex` **保留文件里的段地址**（有空洞也不会压平）；只有在显式给 `--addr` 时才
+  会把它合并成从该地址开始的连续镜像。`.bin` 默认 `0x08008000`。
+- 刚进 bootloader 后**第一个 erase 常 ACK 超时**（bootloader 掉出升级模式），工具会
+  自动重新 SYNC 再擦一次；仍失败就加 `--wait` 并给板子上电/复位。
+- 返回码：`0` 成功；`1` 写入完成但升级后自检失败（连不上 App 或
+  `prefs_loaded=false`）；`2` 失败（未写入 / 校验失败）。
+- 升级**只擦 app 区**，参数/零点/标定 LUT 都保留。升级后核对
+  `system.prefs_sequence`（应与升级前相同；描述符增删参数时首启会重写一次）。
+
+交互 shell 里同样可用（会先停掉后台发现、断开设备、关掉共享总线，升级完自动恢复）：
+
+```python
+>>> flash("build/mit_h473.bin")            # App 在跑：自动进 bootloader
+>>> flash("build/mit_h473.bin", wait=20)   # 变砖恢复（提示时上电）
+```
+
+Python 库：
+
+```python
+from rmc import ota
+
+ota.upgrade("build/mit_h473.bin", interface="slcan", channel="COM7")  # 需已在 bootloader
+# 或者先让设备进 bootloader：
+from rmc import connect
+dev = connect(interface="slcan", channel="COM7")
+ota.enter_bootloader(dev)
+dev.close()
+```
+
 ## 排障
 
 - **启动时看到 CDC/vendor 发现失败**：已经连上一台设备后，CDC 超时/端口占用和
@@ -254,7 +330,9 @@ python -m pytest -q            # 或：仓库根 make hosttest-rmc
 ```
 
 覆盖：描述符流/CRC、Classic 分段读写、FD 64 字节分片、写后读回、动作端点、
-属性树、tab 补全（rlcompleter + IPython）、backup/restore、CLI 接线。
+属性树、tab 补全（rlcompleter + IPython）、backup/restore、CLI 接线，以及
+`rmc flash` 的 OTA 流程（`tests/test_ota.py`：假 OpenBootloader 的擦页/写入/
+回读/跳转、"第一个 erase 超时就重新 SYNC"、镜像范围拒绝、11-bit slcan 帧）。
 
 ### 2) 跨进程端到端（推荐：测 CLI / shell / mc_ep shim）
 

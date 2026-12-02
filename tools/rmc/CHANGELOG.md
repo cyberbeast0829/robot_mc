@@ -1,5 +1,30 @@
 # 变更记录
 
+## 0.3.0
+
+- 内置 **CAN OTA 固件升级**：`rmc flash FILE` 一条命令完成
+  `action.enter_bootloader_mode` → 握手 → 按镜像擦页 → 分块写 → 回读校验 →
+  跳回 App → 重新连上核对版本/配置。等价于原来的
+  `rmc call action.enter_bootloader_mode` + `tools/blcan.py upgrade` 两步。
+  - 库入口 `rmc.ota`：`upgrade()` / `enter_bootloader()` / `wait_for_sync()`，
+    以及 `load_firmware()`（.bin/.hex）、`pages_for()`、`validate_image()`。
+  - 镜像范围硬校验：低于 `0x08008000`（bootloader）或越过 `0x0807C000`（配置页）
+    直接拒绝，不擦不写；`--erase pages` 的手工页表也只接受 App 区页。
+  - `.hex` 保留文件内的段地址（不会因空洞把后面 8 字节写偏）；`.bin` 默认加载到
+    `0x08008000`，只有显式 `--addr` 才把 `.hex` 合并成连续镜像。
+  - 自动处理两个台架坑：进 bootloader 后第一个 erase ACK 超时（重新 SYNC 再擦）、
+    App 速率与 bootloader 500 kbit/s 之间不能同时在线（先关 App 总线再开 500k）。
+  - `--wait S` 持续重试 SYNC，配合上电/复位做变砖恢复；`--no-enter` 直接刷
+    已在 bootloader 里的设备；`--no-verify` / `--erase pages|none` / `--go-addr`
+    与原 `blcan.py` 对应。
+  - 交互 shell 增加 `flash(...)`（升级期间暂停后台发现并断开共享总线，完成后自动恢复）。
+- CAN 传输层支持 11-bit 标准帧：`SlcanBus`/`PyCanBus.send(..., extended=False)`，
+  `SlcanBus` 也能解析 `t` 帧（bootloader 用；CYBERBEAST 仍是 29-bit 扩展帧）。
+- `rmc flash` 与普通命令一样支持 python-can 的所有后端（slcan/pcan/gs_usb/kvaser/
+  vector/…）；socketcan 的速率归内核管，需要先 `ip link set can0 up type can
+  bitrate 500000`，App 与 bootloader 速率不同时工具会提示分两步
+  （`enter_bootloader_mode` → 改 `ip link` → `flash --no-enter`）。
+
 ## 0.2.2
 
 - 修复 CAN 多节点发现：设备唯一性改为 `system.serial_number + can_id`，CAN 再

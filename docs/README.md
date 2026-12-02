@@ -57,20 +57,22 @@ Windows 用 Zadig 给 interface 2 装 WinUSB）。
 
 ## 升级固件（CAN OTA）
 
-板子上跑的是"OpenBootloader（`0x08000000`，32 KB）+ App（`0x08008000`）"。升级用本仓库
-自带的 CAN 工具 [`tools/blcan.py`](../tools/blcan.py)（`pip install python-can pyserial`，
-CANable/PCAN 都行；bootloader 固定 500 kbit/s Classic，和 App 的 CAN 配置无关）：
+板子上跑的是"OpenBootloader（`0x08000000`，32 KB）+ App（`0x08008000`）"。一条命令
+搞定（`rmc` 已内置整条流程，`pip install robotmc`；CANable/PCAN 都行；bootloader 固定
+500 kbit/s Classic，和 App 的 CAN 配置无关）：
 
 ```bash
-rmc call action.enter_bootloader_mode    # 带 USB 的板子也可按串口菜单 b
-python tools/blcan.py --channel COM3 sync
-python tools/blcan.py --channel COM3 upgrade --firmware build/mit_h473.bin \
-        --erase auto --addr 0x08008000 --chunk-size 256 --verify --go-addr 0x08008000
+rmc --channel COM3 flash build/mit_h473.bin
 ```
 
-只要不用 `--erase mass`，配置、零点、标定 LUT 全部保留。工具用法/诊断命令/变砖恢复见
-[`tools/blcan_使用说明.md`](../tools/blcan_使用说明.md)，Flash 分区与升级契约见
-[DEV.md](DEV.md)，面向使用者的步骤见 [USER.md](USER.md) 第 7 节。
+工具会自己进 bootloader（`action.enter_bootloader_mode`）、握手、只擦镜像覆盖的页、
+分块写入、回读校验、跳回 App 并核对版本/`prefs_loaded`。已在 bootloader 里加
+`--no-enter`；变砖恢复用 `--no-enter --wait 30` 并在提示时上电/复位。
+
+只要不整片擦，配置、零点、标定 LUT 全部保留。低层工具
+[`tools/blcan.py`](../tools/blcan.py)（`pip install python-can pyserial`）仍可用于
+诊断/单步操作，用法/故障排查见 [`tools/blcan_使用说明.md`](../tools/blcan_使用说明.md)，
+Flash 分区与升级契约见 [DEV.md](DEV.md)，面向使用者的步骤见 [USER.md](USER.md) 第 7 节。
 
 ## 一页纸数据流
 

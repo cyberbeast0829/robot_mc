@@ -3,12 +3,14 @@
 import json
 import re
 import threading
+import time
 
-from . import ops
+from . import ops, ota
 from .device import Device, connect as open_device
 from .discovery import discover_devices
 from .errors import EpError
 from .format import format_value as _fmt, print_restore, print_tree
+from .protocol import DEFAULT_CAN_BITRATE, DEFAULT_CAN_INTERFACE
 from .transport.can import CanBusManager
 from .version import __version__
 
@@ -84,6 +86,7 @@ HELP_TEXT = """\
   backup(file=None)     persist 参数导出 JSON
   restore(file, ...)    回写 JSON（默认 dry-run）
   save(device=None)     调用 action.save（写 flash）
+  flash("build/x.bin")  CAN OTA 升级（进 bootloader → 擦/写/校验 → 跳回 App）
   plot("m0.telemetry.position", window=10)  实时曲线（需 matplotlib）
 
 示例：
@@ -505,6 +508,81 @@ def build_namespace(session, live_ns):
         if not session.select(device).save():
             print("固件没有 action.save。")
 
+    def flash(firmware, device=None, wait=0.0, verify=True, go_addr=None,
+              enter=True, interface=None, channel=None, tty_baudrate=None,
+              **kwargs):
+        """CAN OTA：进 bootloader → 擦/写/校验 → 跳回 App。
+
+        会先停掉后台发现、断开所有设备并关掉共享 CAN 总线（bootloader 固定
+        500 kbit/s，同一个适配器不能同时按 App 速率开着），升级完自动恢复。
+        没有已连接设备时用 interface/channel（或 shell 的 --interface/--channel），
+        配合 enter=False 刷已经停在 bootloader 里的板子（变砖恢复）。
+        """
+        target = session.select(device) if (device is not None or session.device) else None
+        if target is not None:
+            link = target.link
+            if not getattr(link, "is_can", False):
+                raise EpError("flash 只走 CAN：OpenBootloader 只有 CAN 通道")
+            if interface is not None and interface != link.interface:
+                raise EpError("当前设备在 --interface %s 上：先 disconnect/connect 换通道，"
+                              "或去掉 interface=" % link.interface)
+            if channel is not None and channel != link.channel:
+                raise EpError("当前设备在 %s 上：先 disconnect/connect 换通道，"
+                              "或去掉 channel=" % link.channel)
+            interface = link.interface
+            channel = link.channel
+            tty_baudrate = tty_baudrate or getattr(link, "tty_baudrate", 115200)
+            app_bitrate = link.bitrate
+        else:
+            interface = (interface or session.connect_kwargs.get("interface")
+                         or DEFAULT_CAN_INTERFACE)
+            channel = channel or session.connect_kwargs.get("channel")
+            tty_baudrate = (tty_baudrate
+                            or session.connect_kwargs.get("tty_baudrate", 115200))
+            app_bitrate = session.connect_kwargs.get("bitrate", DEFAULT_CAN_BITRATE)
+        if enter and target is None:
+            raise EpError("没有已连接设备：用 flash(..., enter=False) 刷已经在 "
+                          "bootloader 里的板子，或命令行 rmc flash")
+        if interface == "socketcan" and enter \
+                and app_bitrate != ota.BOOTLOADER_BITRATE:
+            raise EpError("socketcan 的速率只能由内核设置（bootloader 固定 500 kbit/s）："
+                          "先在 shell 外分两步\n"
+                          "  1) rmc --interface socketcan --channel %s call "
+                          "action.enter_bootloader_mode\n"
+                          "  2) sudo ip link set %s down && sudo ip link set %s up "
+                          "type can bitrate 500000\n"
+                          "再回到 shell：flash(..., enter=False)"
+                          % (channel, channel, channel))
+        if go_addr is None:
+            jump = ota.APP_BASE
+        else:
+            jump = None if go_addr == 0 else go_addr
+        monitor = getattr(session, "monitor", None)
+        if monitor is not None:
+            monitor.stop()
+        try:
+            if enter:
+                ota.enter_bootloader(target, log=print)
+            for name in [name for name, _device in session.snapshot()]:
+                session.disconnect(name)
+                live_ns()[name] = _NoDevice(name)
+            session.can_manager.close()
+            if enter:
+                time.sleep(ota.RESET_SETTLE)
+            bus = ota.open_bootloader_bus(interface, channel, tty_baudrate,
+                                         log=print)
+            try:
+                if wait and not ota.wait_for_sync(bus, wait, log=print):
+                    raise EpError("在 %.1f s 内没有收到 SYNC ACK：确认设备停在 "
+                                  "bootloader、通道正确" % wait)
+                return ota.upgrade(firmware, bus=bus, verify=verify,
+                                   go_addr=jump, log=print, **kwargs)
+            finally:
+                bus.close()
+        finally:
+            if monitor is not None:
+                monitor.start()
+
     def plot(*names, device=None, **kwargs):
         from . import liveplot
         if names:
@@ -533,6 +611,7 @@ def build_namespace(session, live_ns):
         "backup": backup,
         "restore": restore,
         "save": save,
+        "flash": flash,
         "plot": plot,
         "rmc": __import__("rmc"),
     }
@@ -659,6 +738,7 @@ class ConnectionMonitor:
     def start(self):
         if self._thread is not None:
             return
+        self._stop.clear()      # stop() 之后可以再 start()（flash 期间暂停用）
         self._thread = threading.Thread(target=self._run, name="rmc-connection-monitor",
                                         daemon=True)
         self._thread.start()
@@ -689,6 +769,7 @@ def launch_shell(session, close_on_exit=True):
     namespace = build_namespace(session, lambda: console.user_ns)
     print_banner(session)
     monitor = ConnectionMonitor(session, lambda: console.user_ns)
+    session.monitor = monitor        # shell 的 flash() 要能暂停/恢复后台发现
     monitor.seed_reported(session.discovery_errors)
     monitor.start()
     try:

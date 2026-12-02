@@ -10,6 +10,7 @@
   rmc scan | probe
   rmc backup cfg.json | restore cfg.json [--yes] [--save]
   rmc liveplotter telemetry.position --window 10
+  rmc flash build/mit_h473.bin      # CAN OTA（进 OpenBootloader → 擦/写/校验 → 跳回 App）
 
 连接选项：
   CAN（默认，出货板）：--interface slcan|pcan|socketcan|gs_usb|… --channel COM3
@@ -19,8 +20,9 @@
 import argparse
 import json
 import sys
+import time
 
-from . import ops
+from . import ops, ota
 from .device import connect
 from .discovery import discover_devices
 from .errors import EpError
@@ -183,6 +185,32 @@ def build_parser():
     p.add_argument("--can-timeout", type=int, default=None,
                    help="顺手写 config.can_timeout（毫秒；建议 300~500）")
     p.add_argument("--save", action="store_true", help="配置写完后 action.save")
+
+    p = add("flash", "CAN OTA 升级固件（进 OpenBootloader → 擦除 → 写入 → 校验 → 跳回 App）")
+    p.add_argument("firmware", help=".bin（配 --addr）或 .hex 固件文件")
+    p.add_argument("--addr", type=lambda s: int(s, 0), default=None,
+                   help=".bin 的加载地址（默认 0x%08X）。.hex 自带段地址，"
+                        "一般不要传（传了会把文件压平成从该地址开始的连续镜像）"
+                        % ota.APP_BASE)
+    p.add_argument("--erase", choices=("auto", "pages", "none"), default="auto",
+                   help="auto = 只擦镜像覆盖的页（默认，推荐）；"
+                        "pages = 用 --pages 指定；none = 不擦")
+    p.add_argument("--pages", default="",
+                   help="--erase pages 时的页号，例如 4,5（只允许 App 区页）")
+    p.add_argument("--chunk-size", type=int, default=256,
+                   help="写入块大小 1..256（默认 256）")
+    p.add_argument("--no-verify", action="store_true", help="跳过回读校验（不推荐）")
+    p.add_argument("--go-addr", type=lambda s: int(s, 0), default=ota.APP_BASE,
+                   help="升级后跳转地址（默认 0x%08X；0 = 不跳转）" % ota.APP_BASE)
+    p.add_argument("--no-enter", action="store_true",
+                   help="设备已在 bootloader 里：不连 App、不发 enter_bootloader_mode")
+    p.add_argument("--wait", type=float, default=0.0,
+                   help="进 bootloader 后持续重试 SYNC 的秒数"
+                        "（变砖恢复：提示时给板子上电/复位）")
+    p.add_argument("--erase-timeout", type=float, default=120.0,
+                   help="擦除的 ACK 超时秒数（默认 120）")
+    p.add_argument("--no-check", action="store_true",
+                   help="跳转后不重新连 App 核对版本/配置")
 
     add("version", "打印版本")
     return parser
@@ -633,6 +661,156 @@ def cmd_bench(args):
 
 
 # --------------------------------------------------------------------------
+# flash：CAN OTA（OpenBootloader）
+# --------------------------------------------------------------------------
+
+
+def _flash_log(message):
+    print(message, flush=True)
+
+
+def _flash_connection_kwargs(args):
+    """App 侧的连接参数（进入 bootloader 前要按 App 的速率/协议连一次）。"""
+    return {
+        "interface": _get(args, "interface", DEFAULT_CAN_INTERFACE),
+        "channel": _get(args, "channel", None),
+        "bitrate": _get(args, "bitrate", DEFAULT_CAN_BITRATE),
+        "fd": bool(_get(args, "fd", False)),
+        "data_bitrate": _get(args, "data_bitrate", DEFAULT_CAN_DATA_BITRATE),
+        "node_id": _get(args, "can_id", DEFAULT_CAN_NODE_ID),
+        "master_id": _get(args, "master_id", DEFAULT_CAN_MASTER_ID),
+        "timeout": float(_get(args, "timeout", 1.0)),
+        "tty_baudrate": _get(args, "tty_baudrate", 115200),
+    }
+
+
+def _firmware_text(info):
+    parts = [info.get("fw_version_" + key) for key in ("major", "minor", "revision")]
+    if any(part is None for part in parts):
+        return "unknown"
+    return ".".join(str(int(part)) for part in parts)
+
+
+def _post_flash_check(kwargs, before):
+    """跳转后重新连 App：顺带做描述符 CRC 自检，并核对配置有没有被擦掉。"""
+    deadline = time.time() + 6.0
+    device = None
+    last_error = None
+    while time.time() < deadline:
+        try:
+            device = connect(**kwargs)
+            break
+        except Exception as error:      # App 可能还在启动/bootloader 200 ms 窗口
+            last_error = error
+            time.sleep(0.3)
+    if device is None:
+        print("⚠ 写入完成，但 %.0f s 内没连上 App：%s" % (6.0, last_error))
+        print("  核对 --bitrate/--fd 是否等于设备的 config.can_baud；"
+              "设备仍在 bootloader 里，可加 --no-enter 重刷。")
+        return False
+    try:
+        info = device.info()
+        print("新固件 : %s  prefs_loaded=%s  prefs_sequence=%s  描述符 CRC 0x%04X"
+              % (_firmware_text(info), info.get("prefs_loaded"),
+                 info.get("prefs_sequence"), device.json_crc))
+        ok = True
+        if info.get("prefs_loaded") is False:
+            print("⚠ prefs_loaded = false：配置块没读出来（参数是默认值）。"
+                  "查擦除范围，或从 backup 恢复后重新标定。")
+            ok = False
+        old_sequence = before.get("prefs_sequence")
+        new_sequence = info.get("prefs_sequence")
+        if old_sequence is not None and new_sequence is not None \
+                and old_sequence != new_sequence:
+            print("提示: prefs_sequence %s → %s"
+                  "（描述符增删参数时首启会重写一次配置块，属正常）"
+                  % (old_sequence, new_sequence))
+        if before.get("fw") and before["fw"] == tuple(
+                info.get("fw_version_" + key) for key in ("major", "minor", "revision")):
+            print("提示: 版本号与升级前相同——确认刷的镜像就是预期的版本。")
+        return ok
+    finally:
+        device.close()
+
+
+def cmd_flash(args):
+    if _get(args, "port", None) or _get(args, "usb", False):
+        raise EpError("flash 只走 CAN：OpenBootloader 没有 USB/串口通道"
+                      "（用 CANable/PCAN，--interface/--channel 指向它）")
+    if not 1 <= args.chunk_size <= 256:
+        raise EpError("--chunk-size 必须是 1..256")
+    erase = args.erase
+    pages = ota.parse_page_list(args.pages) if erase == "pages" else None
+    if erase == "pages" and not pages:
+        raise EpError("--erase pages 需要 --pages 4,5,...")
+    log = _flash_log
+    kwargs = _flash_connection_kwargs(args)
+    if not kwargs["channel"]:
+        from .transport.can import guess_can_channel
+        kwargs["channel"] = guess_can_channel(kwargs["interface"])
+    go_addr = None if args.go_addr == 0 else args.go_addr
+
+    # socketcan 的速率归内核管（python-can 不会改），bootloader 固定 500 kbit/s。
+    # App 与 bootloader 速率不同时没法在同一条命令里切换，只能分两步。
+    if kwargs["interface"] == "socketcan" and not args.no_enter \
+            and kwargs["bitrate"] != ota.BOOTLOADER_BITRATE:
+        channel = kwargs["channel"]
+        raise EpError(
+            "socketcan 的速率只能由内核设置，而 bootloader 固定 500 kbit/s。\n"
+            "App 与 bootloader 速率不同，请分两步：\n"
+            "  1) rmc --interface socketcan --channel %s call action.enter_bootloader_mode\n"
+            "  2) sudo ip link set %s down && "
+            "sudo ip link set %s up type can bitrate 500000\n"
+            "  3) rmc --interface socketcan --channel %s flash %s --no-enter"
+            % (channel, channel, channel, channel, args.firmware))
+
+    before = {}
+    if not args.no_enter:
+        device = connect(fetch=True, **kwargs)
+        try:
+            info = device.info()
+            before["prefs_sequence"] = info.get("prefs_sequence")
+            before["fw"] = tuple(info.get("fw_version_" + key)
+                                 for key in ("major", "minor", "revision"))
+            print("设备   : %s  serial=%s  can_id=%s"
+                  % (device.describe(), info.get("serial_number"),
+                     info.get("can_id")))
+            print("当前   : fw=%s  prefs_sequence=%s"
+                  % (_firmware_text(info), info.get("prefs_sequence")))
+            ota.enter_bootloader(device, log=log)
+        finally:
+            # App 应答后还要 ~0.5 s 才复位：先关掉 App 速率的适配器，再等它停住。
+            # 不要在 500 kbit/s 和 App 速率之间来回切（会把 FDCAN 打进 bus-off）。
+            device.close()
+        time.sleep(ota.RESET_SETTLE)
+
+    bus = ota.open_bootloader_bus(kwargs["interface"], kwargs["channel"],
+                                  kwargs["tty_baudrate"], log=log)
+    try:
+        if args.wait > 0:
+            if not ota.wait_for_sync(bus, args.wait, log=log):
+                raise EpError("在 %.1f s 内没有收到 SYNC ACK：确认设备停在 bootloader、"
+                              "--channel 指向正确的适配器" % args.wait)
+        result = ota.upgrade(args.firmware, bus=bus, addr=args.addr, erase=erase,
+                             pages=pages, chunk_size=args.chunk_size,
+                             verify=not args.no_verify, go_addr=go_addr,
+                             timeout=kwargs["timeout"],
+                             erase_timeout=args.erase_timeout, log=log)
+    finally:
+        bus.close()
+
+    print("升级完成：%d 字节，擦除页 %s，回读校验 %s，耗时 %.1f s"
+          % (result["bytes"], result["pages"],
+             "通过" if result["verified"] else "跳过", result["elapsed"]))
+    if result["go_addr"] is None:
+        print("未跳转（--go-addr 0）：设备停在 bootloader，断电重启即回到 App。")
+        return 0
+    if args.no_check:
+        return 0
+    return 0 if _post_flash_check(kwargs, before) else 1
+
+
+# --------------------------------------------------------------------------
 # main
 # --------------------------------------------------------------------------
 
@@ -656,6 +834,15 @@ def main(argv=None):
         # bench 自己开总线（实时层要独占 recv），所以不走 _open_device
         try:
             return cmd_bench(args)
+        except EpError as e:
+            print("错误: %s" % e, file=sys.stderr)
+            return 2
+        except KeyboardInterrupt:
+            return 0
+    if cmd == "flash":
+        # flash 要在 App 速率 / bootloader 500 kbit/s 之间换总线，也不走 _open_device
+        try:
+            return cmd_flash(args)
         except EpError as e:
             print("错误: %s" % e, file=sys.stderr)
             return 2
