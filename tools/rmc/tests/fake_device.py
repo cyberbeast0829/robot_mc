@@ -156,8 +156,8 @@ class FakeDevice:
         if not self.fd and req_len > 4:
             req_len = 4                    # Classic：ReqLen 钳到 4
 
-        if ep == ACTION_SAVE:
-            self.actions.append("save")
+        if self.params[ep][1] == "function":
+            self.actions.append(self.params[ep][0].split(".", 1)[-1])
 
         value = self._encode(ep)
         rsp = bytearray(data[:3])          # flags / ep_hi / ep_lo

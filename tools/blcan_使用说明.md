@@ -1,5 +1,12 @@
 # `blcan.py` 使用说明（CAN 升级 / OpenBootloader）
 
+> **日常升级请直接用 `rmc flash`**（`pip install robotmc` 或仓库内 `pip install -e tools/rmc`）：
+> 一条命令完成"进 bootloader → 握手 → 擦页 → 写入 → 回读校验 → 跳回 App → 核对"，
+> 并且内置了"进 bootloader 后第一个 erase 超时就重新 SYNC 再擦"的台架重试。
+> 本文件描述的 `blcan.py` 是低层工具，适合诊断（`sync/version/id/read/go`）和
+> 单独调试 bootloader 协议；两者可以混用（`rmc flash --no-enter` 刷已在 bootloader
+> 里的设备）。
+
 `tools/blcan.py` 是通过 CAN 和 `0x08000000` 处的 **OpenBootloader** 通信的刷机工具：
 握手、读版本/ID、读/写/擦内存、跳转执行，以及全自动的 **CAN OTA**（擦除 + 分块写 +
 回读校验 + 跳转）。本文件只讲怎么用它；Flash 分区、握手 ID、IWDG 喂狗等**协议契约**

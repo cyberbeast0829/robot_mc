@@ -56,7 +56,7 @@ FD 下仲裁域由固件固定在 1 Mbit/s（`--bitrate` 保持 1000000），`--
 
 ```bash
 $ rmc
-rmc 0.2.0 — robot_mc endpoint tool (protocol 2)
+rmc 0.3.1 — robot_mc endpoint tool (protocol 2)
 ✓ 已连接 m0 | serial=0x0123456789ABCDEF | fw=1.0.6.2 | hw=4.2.89 | slcan COM3，1000000 bit/s（Classic） | 261 endpoints | CRC 0x5A31
 m0.<TAB> 补全；输入 help() 查看用法，exit 退出。
 
@@ -75,6 +75,7 @@ m0.<TAB> 补全；输入 help() 查看用法，exit 退出。
 >>> devices()                    # 查看所有已连接设备
 >>> disconnect("m0")            # 断开后重连仍恢复 m0 名称
 >>> plot("m1.telemetry.position", window=10)
+>>> flash("build/mit_h473.bin") # CAN OTA 升级（进 bootloader → 擦/写/校验 → 跳回 App）
 ```
 
 - shell 启动时被动发现配置 CAN 通道上的活动节点，并扫描匹配 VID/PID 的 CDC、
@@ -118,6 +119,8 @@ m0.<TAB> 补全；输入 help() 查看用法，exit 退出。
 | `rmc restore FILE [--yes] [--save]` | 回写（默认 dry-run 显示 diff；`--yes` 写；`--save` 再写 flash） |
 | `rmc liveplotter NAME... [--window S] [--rate HZ]` | 实时曲线（需 `robotmc[plot]`） |
 | `rmc bench [--enable] [--profile hold\|sine\|step]` | 单关节实时台架：帧级控制 + 伺服环 + 时延统计（见下） |
+| `rmc flash FILE [--addr A] [--erase auto\|pages\|none] [--no-verify] [--no-enter] [--wait S]` | CAN OTA 升级：进 OpenBootloader → 擦/写/校验 → 跳回 App（见下） |
+| `rmc recover [FILE] [--wait S]` | 变砖恢复：只按 bootloader 的 500 kbit/s 持续发 SYNC，抓到握手后（可选）刷机 |
 | `rmc version` / `--version` | 版本 |
 
 连接选项（可写在子命令前或后）：
@@ -207,6 +210,89 @@ rmc bench --channel COM7 --enable --input-mode 5 --can-timeout 300 --save
 `--save` 会把当前配置写 flash（`system.save_status=1` 表示成功；门极必须关闭）。
 运行中如果 0.5 s 收不到反馈、或驱动器上报错误，会自动停止下发而不是继续盲发。
 
+## 固件升级（CAN OTA，`rmc flash`）
+
+固件分两段：`0x08000000` 起 32 KB 是 **OpenBootloader**，App 在 `0x08008000`。
+`rmc flash` 把 `tools/blcan.py` 的整套流程收进一条命令：让设备停在 bootloader
+（`action.enter_bootloader_mode`）→ 握手 → 按镜像擦页 → 分块写 → 回读校验 →
+跳回 App → 重新连上核对版本/配置。
+
+```bash
+# 一条命令升级（App 在跑时用这个，自动进 bootloader）
+rmc --channel COM7 flash build/mit_h473.bin
+
+# 已经在 bootloader 里（上次升级中断、或从串口菜单 'b' / blcan.py 进来的）
+rmc --channel COM7 flash build/mit_h473.bin --no-enter
+
+# Keil 产物自带地址，不用 --addr
+rmc --channel COM7 flash Keil/Objects/mit_h473.hex
+
+# 变砖恢复（App 起不来、连不上、或上次升级半途失败）：
+# 持续发 SYNC，等 bootloader 每次复位后 200 ms 的握手窗口，抓到就直接刷
+rmc --channel COM7 recover build/mit_h473.bin --wait 60
+```
+
+| 选项 | 说明 |
+|---|---|
+| `--addr A` | `.bin` 的加载地址，默认 `0x08008000`（`.hex` 自带地址） |
+| `--erase auto\|pages\|none` | `auto`（默认）只擦镜像覆盖的页；**没有**整片擦选项（会连 bootloader + 配置页一起没） |
+| `--pages 4,5` | `--erase pages` 时的页号 |
+| `--chunk-size N` | 写入块 1..256 字节，默认 256 |
+| `--no-verify` | 跳过逐块回读（默认校验，不建议关） |
+| `--go-addr A` | 升级后跳转地址，默认 `0x08008000`；`0` = 停在 bootloader |
+| `--no-enter` | 不连 App、不发 `enter_bootloader_mode` |
+| `--wait S` | 等 bootloader 握手的秒数。默认：进过 App 时不等；连不上 App / `--no-enter` 时自动等 15 s（`0` = 不等） |
+| `--erase-timeout S` | 擦除 ACK 超时，默认 120 s |
+| `--no-check` | 跳转后不重新连 App 核对 |
+
+- bootloader **固定 500 kbit/s、Classic、11-bit 帧**，与 `config.can_baud` 无关；
+  `--bitrate/--fd/--data-bitrate` 只用于升级前连 App。工具会先关掉 App 速率的总线
+  再开 500 kbit/s（两个速率同时在线上会把 FDCAN 打进 bus-off），升级完才重新连 App。
+- **后端**：和其它命令一样支持 python-can 的全部后端（`--interface slcan|pcan|
+  socketcan|gs_usb|kvaser|vector|…`），500 kbit/s 由工具在后端构造时设置。
+  **socketcan 例外**——它的速率归内核管（python-can 只收发），需要先
+  `sudo ip link set can0 down && sudo ip link set can0 up type can bitrate 500000`；
+  App（默认 1 Mbit/s）与 bootloader 速率不同时一条命令切不过去，工具会直接提示分两步：
+  `rmc … call action.enter_bootloader_mode` → 改 `ip link` → `rmc … flash … --no-enter`。
+- 镜像必须落在 `0x08008000..0x0807BFFF`，超出范围直接拒绝（bootloader 或配置页
+  擦掉就只能用 J-Link 重烧）；`--erase pages` 的手工页表同样只接受 App 区页。
+- `.hex` **保留文件里的段地址**（有空洞也不会压平）；只有在显式给 `--addr` 时才
+  会把它合并成从该地址开始的连续镜像。`.bin` 默认 `0x08008000`。
+- 刚进 bootloader 后**第一个 erase 常 ACK 超时**（bootloader 掉出升级模式），工具会
+  自动重新 SYNC 再擦一次；写入/回读校验遇到丢帧（例如
+  `等待 CAN 帧超时（期望 ID 0x000, 0x011）`）也会**重新握手并重试当前块**，不会
+  直接把整次升级判死。
+- `rmc flash` 如果**连不上 App**（典型状态：上次升级失败后设备停在 bootloader，
+  或已从坏镜像启动），会自动改按 bootloader 继续；失败时打印 `rmc recover` 提示。
+- **变砖恢复**（App 起不来、连不上，工具一直报 SYNC 超时）：`rmc recover <固件>`
+  ——它不连 App，只按 500 kbit/s 持续发 SYNC，每 2 s 提示一次；这时给板子上电/
+  按复位，抓到 bootloader 复位后 200 ms 的握手窗口就直接刷。不给固件则只把设备
+  停在 bootloader 里。**只要 bootloader 还在（OTA 永远不碰它），就不需要 J-Link。**
+- 返回码：`0` 成功；`1` 写入完成但升级后自检失败（连不上 App 或
+  `prefs_loaded=false`）；`2` 失败（未写入 / 校验失败）。
+- 升级**只擦 app 区**，参数/零点/标定 LUT 都保留。升级后核对
+  `system.prefs_sequence`（应与升级前相同；描述符增删参数时首启会重写一次）。
+
+交互 shell 里同样可用（会先停掉后台发现、断开设备、关掉共享总线，升级完自动恢复）：
+
+```python
+>>> flash("build/mit_h473.bin")            # App 在跑：自动进 bootloader
+>>> flash("build/mit_h473.bin", enter=False, wait=60)   # 已在 bootloader / 变砖恢复
+```
+
+Python 库：
+
+```python
+from rmc import ota
+
+ota.upgrade("build/mit_h473.bin", interface="slcan", channel="COM7")  # 需已在 bootloader
+# 或者先让设备进 bootloader：
+from rmc import connect
+dev = connect(interface="slcan", channel="COM7")
+ota.enter_bootloader(dev)
+dev.close()
+```
+
 ## 排障
 
 - **启动时看到 CDC/vendor 发现失败**：已经连上一台设备后，CDC 超时/端口占用和
@@ -214,8 +300,9 @@ rmc bench --channel COM7 --enable --input-mode 5 --can-timeout 300 --save
   完整错误。显式 `--interface/--channel` 时不会再扫 USB，作为 CAN 通道打开的串口
   也不会被当 CDC 重复打开。
 - **`rmc --usb` 报“找不到 USB 设备 1209:4342”**：装的是 PyPI 上的旧版 `robotmc
-  0.2.0`。1.1.0 固件的 VID/PID 已经是 `0x16D0:0x117E`；安装仓库内的 0.2.1：
-  `pip install -e tools/rmc`。MI_02 用 Zadig 绑定 WinUSB/libusb 后即可 `rmc --usb`。
+  0.2.0`。1.1.0 固件的 VID/PID 已经是 `0x16D0:0x117E`；升级到 0.3.1 及以上：
+  `pip install -U robotmc`（或仓库内 `pip install -e tools/rmc`）。MI_02 用 Zadig
+  绑定 WinUSB/libusb 后即可 `rmc --usb`。
 - **外部 SLCAN（canable2-fw）能发不能收 / 时好时坏**：确认 `config.can_baud`
   与 `--bitrate` 一致；如果之前把适配器关掉过，控制器可能已经到 error-passive
   （`telemetry.can_tec` ≈128）甚至 bus-off（≈248），用 `rmc --usb call
@@ -254,7 +341,9 @@ python -m pytest -q            # 或：仓库根 make hosttest-rmc
 ```
 
 覆盖：描述符流/CRC、Classic 分段读写、FD 64 字节分片、写后读回、动作端点、
-属性树、tab 补全（rlcompleter + IPython）、backup/restore、CLI 接线。
+属性树、tab 补全（rlcompleter + IPython）、backup/restore、CLI 接线，以及
+`rmc flash` 的 OTA 流程（`tests/test_ota.py`：假 OpenBootloader 的擦页/写入/
+回读/跳转、"第一个 erase 超时就重新 SYNC"、镜像范围拒绝、11-bit slcan 帧）。
 
 ### 2) 跨进程端到端（推荐：测 CLI / shell / mc_ep shim）
 
@@ -309,7 +398,7 @@ python tools/mc_ep.py --can --interface udp_multicast \
 python -m build
 python -m venv .venv-rmc
 .venv-rmc\Scripts\activate            # Linux: source .venv-rmc/bin/activate
-pip install dist/robotmc-0.2.0-py3-none-any.whl
+pip install dist/robotmc-0.3.1-py3-none-any.whl   # 版本号按 dist/ 里的实际文件
 rmc --version
 ```
 
@@ -325,6 +414,8 @@ CANable 不给 `--channel` 时会自动按 VID:PID 找串口。
 
 ```bash
 cd tools/rmc
+rm -rf dist                      # Windows: Remove-Item -Recurse -Force dist
+                                 # 旧版本留在 dist/ 里会让下面的 dist/* 一起上传并失败
 python -m build --no-isolation   # 生成 dist/；没有网络/构建隔离卡住时用 --no-isolation
 python -m twine check dist/*
 python -m twine upload --repository testpypi dist/*   # 可选：先发 TestPyPI

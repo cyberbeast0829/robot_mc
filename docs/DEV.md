@@ -862,8 +862,9 @@ y·(k + √(k² + 4y²)) = 2·k·a          y = Iq，解出 |Id| = (√(k²+4y²
    ⚠ 新增/缺失参数记录时首启会重写一次配置块（`prefs_sequence` +1~2），属正常。
    ⚠ OTA 期间**不要**在 500 kbit/s 与应用（1 Mbit/s）之间来回切：应用发的帧没人
    ACK 会让 FDCAN 进 bus-off，本固件不做 bus-off 恢复，只能断电重启
-   （2026-11-26 踩过）。正确顺序：`enter_bootloader_mode` → **重试** `blcan.py sync`
-   直到 `SYNC OK` → `upgrade`，之后再只用 1 Mbit/s 通信。
+   （2026-11-26 踩过）。正确顺序：`enter_bootloader_mode` → **重试** `SYNC`
+   直到 `SYNC OK` → 升级，之后再只用 1 Mbit/s 通信。`rmc flash` 已经按这个顺序
+   做（先关掉 App 速率的总线再开 500 kbit/s，升级完才重新连 App）。
 
 ## 中断预算（40 kHz = 6000 拍）与它的优化顺序
 
@@ -2325,8 +2326,17 @@ bootloader 契约（bootloader 是独立仓库 OpenBootloader 的固件，App �
   `Core/Inc/main.h`，两边字面量必须一致。
 - **上电时的普通流程**：bootloader 等 200 ms 看有没有 CAN `SYNC`（ID `0x128`，
   data `0x7F`），没有就跳到 `0x08008000`。所以正常上电只多 200 ms。
-- **升级工具**：本仓库自带的 `tools/blcan.py`（python-can；`pip install python-can pyserial`，
-  默认 slcan/CANable，也支持 `--interface pcan`；默认 MCU profile 就是 `n32h473`）：
+- **升级工具**：`rmc flash`（`tools/rmc`，内置整条流程：`enter_bootloader_mode` →
+  SYNC → 按镜像擦页 → 写 → 回读校验 → GO → 重新连 App 核对版本/`prefs_loaded`）：
+
+  ```
+  rmc --channel COM7 flash build/mit_h473.bin
+  rmc --channel COM7 flash build/mit_h473.bin --no-enter --wait 30   # 已在 bootloader / 变砖恢复
+  ```
+
+  低层工具 `tools/blcan.py`（python-can；`pip install python-can pyserial`，
+  默认 slcan/CANable，也支持 `--interface pcan`；默认 MCU profile 就是 `n32h473`）
+  仍可单独使用：
 
   ```
   python tools/blcan.py --channel COM7 sync
@@ -2343,9 +2353,11 @@ bootloader 契约（bootloader 是独立仓库 OpenBootloader 的固件，App �
   （`timeout waiting for CAN frame (expected_ids=[0, 68])`），bootloader 会掉出升级
   模式，直接重跑 upgrade 还是失败。先发一轮 `SYNC`（`blcan.py sync`，或连续打
   `0x128`/`0x7F`）把它重新拉回升级模式，再跑 `upgrade` 即可。
+  `rmc recover <固件> --wait 60` 就是这一步的自动化版：持续发 SYNC + 提示复位，
+  抓到握手后直接刷；`rmc flash` 写入/校验丢帧时也会自动重新握手重试当前块。
   （2026-11-23 连续刷 6 次全部命中这个模式：`enter_bootloader_mode` → `upgrade`
   必在第一个 erase 超时 → `sync` → 再 `upgrade` 必成功。所以脚本里就把这一步做成
-  "失败就 sync + 重试一次"。）
+  "失败就 sync + 重试一次"；`rmc flash` 已内置这个重试。）
   ⚠ `tools/flash_jlink.py` 这一次虽然把镜像写对了（事后读 flash 逐字节核对），但
   **回读校验一直失败**（250 kHz、8 KB 分块、重试 3 次都不行），脚本按失败退出、把核心
   留在 halt，表现为"板子变砖"（USB 消失、CAN 也不应答）。所以恢复/升级优先走 CAN

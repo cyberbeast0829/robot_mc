@@ -23,8 +23,10 @@ bootloader owns `0x08000000..0x08007FFF`, waits 200 ms for a CAN `SYNC` (`0x128`
 `BOOTLOADER_MAGIC_VALUE` (`0xB00710AD`) into `_reboot_cookie` (NO_INIT at `0x20023FF0`,
 the address the bootloader polls) and resets — `action.enter_bootloader_mode` / menu `b`.
 Bootloader and app must both keep the IWDG fed (see "配置持久化" below).
-OTA flashing is done with the in-repo `tools/blcan.py` (usage:
-`tools/blcan_使用说明.md`; protocol/contract: `docs/DEV.md`).
+OTA flashing is done with `rmc flash` (`tools/rmc/rmc/ota.py`: enter bootloader → sync →
+erase pages → write → readback verify → go → reconnect check); the low-level in-repo
+`tools/blcan.py` still exists for diagnostics (usage: `tools/blcan_使用说明.md`;
+protocol/contract: `docs/DEV.md`).
 
 `CLAUDE.md` (repo root) is inherited from the STM32F446 upstream and is the best
 description of the **control architecture** (FSM, FOC, flash config, watchdog, CAN).
@@ -85,7 +87,10 @@ Two equivalent builds produce the same firmware:
   loops over USB: `plain|csv|csp|timeout|sweep`; `tools/gear_test.py` verifies the dual-gear
   absolute position over USB CDC: `check|verify|powercycle|capture|zero|ratio`;
   `tools/blcan.py` drives the OpenBootloader over CAN for OTA: `sync|version|id|read|write|
-  erase|go|upgrade` — usage in `tools/blcan_使用说明.md`).
+  erase|go|upgrade` — usage in `tools/blcan_使用说明.md`; the integrated one-command
+  path is `rmc flash build/mit_h473.bin` (`tools/rmc/rmc/ota.py`, `make hosttest-rmc`);
+  `rmc recover <fw> --wait 60` is the no-J-Link brick recovery (continuous SYNC across a
+  power cycle, then flash).
 - ⚠ **Flashing this board is unreliable at high SWD clocks** (bench, 2026-10-30): reads and
   programming silently corrupt at 5 MHz (Keil default) and even 1 MHz, J-Link's own
   `Verify` fails at random addresses, and the device then keeps running the **old image** —
@@ -195,12 +200,12 @@ and `DMA2->BURSTEN` (0x400204A8) before blaming the encoder. `adc.c` has always 
 `main.c` sets every regular *and* injected external trigger to SOFTWARE while the ADCs are
 calibrated, then restores them: injected on all three ADCs, regular on **ADC2 (MOS_TEMP) and
 ADC3 (VBUS + MOT_TEMP)**. Missing the ADC3 regular restore left VBUS on a software trigger
-nobody started, so `adc_measurements_[1]` stayed 0 → `controller.v_bus = 0` → `svm()` had no
+nobody started, so `adc_measurements_[0]` stayed 0 → `controller.v_bus = 0` → `svm()` had no
 scale and clamped all three duties to the midpoint, i.e. **the power stage output nothing at
 all** and `action.calibrate` failed with "measured 0 pole pairs". Diagnose with
 `telemetry.v_bus` (the boot banner prints `VBUS: x.x V` too): if it reads 0 the motor cannot
 turn in any mode, whatever else the symptoms suggest. ADC channel map in use:
-ADC2_CH2/PA7 = MOS_TEMP → `adc_measurements_[0]`, ADC3_CH4/PE7 = VBUS → `[1]`,
+ADC2_CH2/PA7 = MOS_TEMP → `adc_measurements_[1]`, ADC3_CH4/PE7 = VBUS → `[1]`,
 ADC3_CH6/PE8 = MOT_TEMP → `[2]`.
 
 ## Real-time architecture (full description in `CLAUDE.md`)
@@ -668,8 +673,8 @@ Zadig 装 WinUSB（CDC 不受影响）。
   ⚠ 装了 OpenBootloader 之后 **`action.enter_dfu_mode` 进不去 ROM DFU**（台架两次
   复现）：ROM ISP 确实被启动了（它用自己的栈改写了 `0x20023FF0` 附近），但 ~0.4 s
   后芯片以上电复位（`POR|PIN`，无 `SFTRSTF`）从 `0x08000000` 回来，多出一个 boot
-  cycle。所以**刷机只走 CAN OTA**（`action.enter_bootloader_mode` + `blcan.py`），
-  详见 `docs/DEV.md`。
+  cycle。所以**刷机只走 CAN OTA**（`rmc flash` / `action.enter_bootloader_mode` +
+  `blcan.py`），详见 `docs/DEV.md`。
 - **`command.*`（t_ff/p_des/v_des/kp/kd）有两条硬语义**：写入必须刷新命令租约
   （`"set": "... = v; controller.timeout = 0;"`，与 CAN 帧一致，否则默认 100 ms
   的 `config.can_timeout` 一到就会被 `zero_commands()` 清掉；**不要**用把

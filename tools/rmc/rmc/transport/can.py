@@ -125,21 +125,27 @@ class SlcanBus:
             raise EpError("slcan 适配器拒绝命令 %r（检查固件是否支持该模式）" % text)
         return reply
 
-    def send(self, can_id, data):
+    def send(self, can_id, data, extended=True):
+        self.ser.write((self._frame(can_id, data, extended) + "\r").encode())
+        self.ser.flush()
+
+    def _frame(self, can_id, data, extended=True):
+        """-> LAWICEL 命令行。extended=False 是 11-bit 标准帧（bootloader 用）。"""
         can_id &= 0x1FFFFFFF
         if self.fd:
             code = SLCAN_LEN2CODE.get(len(data))
             if code is None:
                 raise EpError("FD 帧长 %d 不能编码" % len(data))
             # >8 字节开 BRS（和固件 can_send_frame 一致）
-            line = "%s%08X%X%s" % ("B" if len(data) > 8 else "D", can_id, code,
+            return "%s%08X%X%s" % ("B" if len(data) > 8 else "D", can_id, code,
                                    data.hex().upper())
-        else:
-            if len(data) > 8:
-                raise EpError("Classic 帧不能超过 8 字节")
-            line = "T%08X%X%s" % (can_id, len(data), data.hex().upper())
-        self.ser.write((line + "\r").encode())
-        self.ser.flush()
+        if len(data) > 8:
+            raise EpError("Classic 帧不能超过 8 字节")
+        if extended:
+            return "T%08X%X%s" % (can_id, len(data), data.hex().upper())
+        if can_id > 0x7FF:
+            raise EpError("11-bit 标准帧 ID 不能超过 0x7FF（0x%X）" % can_id)
+        return "t%03X%X%s" % (can_id, len(data), data.hex().upper())
 
     @staticmethod
     def _parse(line):
@@ -153,7 +159,10 @@ class SlcanBus:
                 dlc = int(line[9], 16)
                 return can_id, bytes.fromhex(line[10:])[:dlc]
             if kind == "t":
-                return None         # 旧 11-bit 协议：CYBERBEAST 不用
+                # 11-bit 标准帧：OpenBootloader（rmc flash）在用
+                can_id = int(line[1:4], 16)
+                dlc = int(line[4], 16)
+                return can_id, bytes.fromhex(line[5:])[:dlc]
             if kind in "DdBb":
                 can_id = int(line[1:9], 16)
                 size = SLCAN_CODE2LEN.get(int(line[9], 16))
@@ -250,8 +259,8 @@ class PyCanBus:
     def describe(self):
         return "%s %s" % (self.interface, self.channel)
 
-    def send(self, can_id, data):
-        msg = can.Message(arbitration_id=can_id, is_extended_id=True,
+    def send(self, can_id, data, extended=True):
+        msg = can.Message(arbitration_id=can_id, is_extended_id=extended,
                           is_fd=self.fd,
                           bitrate_switch=bool(self.fd and len(data) > 8),
                           data=data)
@@ -261,8 +270,13 @@ class PyCanBus:
             raise EpError("CAN 发送失败：%s" % e)
 
     def recv(self, timeout=0.0):
+        deadline = time.time() + max(timeout, 0.0)
         try:
-            msg = self.bus.recv(timeout if timeout > 0 else 0)
+            while True:
+                left = deadline - time.time()
+                msg = self.bus.recv(left if left > 0 else 0)
+                if msg is None or not msg.is_error_frame:
+                    break
         except Exception as e:
             raise EpError("CAN 接收失败：%s" % e)
         if msg is None:
@@ -296,6 +310,7 @@ class CanLink:
         self.fd = fd
         self.bitrate = bitrate
         self.data_bitrate = data_bitrate
+        self.tty_baudrate = tty_baudrate
         self.crc = 0
         self.seq = 0
         self._owns_bus = bus is None

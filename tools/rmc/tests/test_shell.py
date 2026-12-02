@@ -1,5 +1,7 @@
 """shell 命名空间（不进入 IPython 主循环）。"""
 
+import time
+
 import pytest
 
 from fake_device import MemoryLink
@@ -12,6 +14,23 @@ def make_session():
     dev = Device(link=MemoryLink())
     dev.fetch_descriptor()
     return ShellSession(dev, {})
+
+
+def test_connection_monitor_restarts_after_stop(monkeypatch):
+    """shell 的 flash() 会暂停再恢复后台发现：stop() 之后 start() 必须真的跑起来。"""
+    session = make_session()
+    polls = []
+    monitor = ConnectionMonitor(session, lambda: {}, interval=0.01)
+    monkeypatch.setattr(monitor, "poll_once", lambda: polls.append(1))
+    monitor.start()
+    time.sleep(0.05)
+    monitor.stop()
+    first = len(polls)
+    assert first >= 1
+    monitor.start()
+    time.sleep(0.05)
+    monitor.stop()
+    assert len(polls) > first
 
 
 def test_secondary_discovery_errors_are_quiet_when_connected(capsys):

@@ -60,7 +60,18 @@ rmc                                      # 交互 shell（自动发现设备，m
 rmc --interface pcan get config.i_max              # PCAN-USB
 rmc --interface socketcan --channel can0 tree      # Linux
 rmc --fd --data-bitrate 5000000 tree               # CAN FD 5M
+
+# 固件升级走 CAN OTA（OpenBootloader；只擦 app 区，参数/零点/标定保留）
+rmc --channel COM3 flash build/mit_h473.bin
+rmc --channel COM3 flash Keil/Objects/mit_h473.hex                  # Keil 产物自带地址
+rmc --channel COM3 recover build/mit_h473.bin --wait 60             # 变砖恢复（不需要 J-Link）
 ```
+
+`rmc flash` 支持上面所有后端（slcan/pcan/gs_usb/…）；**socketcan 需要先把接口
+配成 bootloader 的固定 500 kbit/s**（`sudo ip link set can0 down && sudo ip link
+set can0 up type can bitrate 500000`）。升级步骤、返回码与故障排查见
+[docs/USER.md](docs/USER.md) 第 7 节；低层诊断工具是 `tools/blcan.py`
+（用法见 [tools/blcan_使用说明.md](tools/blcan_使用说明.md)）。
 
 驱动板还支持 USB 复合设备，需要手工连接 USB 焊点，参数名和输出完全一样：
 

@@ -1033,37 +1033,56 @@ LUT 的验证：把电机停到升级前同一机械角度，比较 `telemetry.e
 **第一次刷入 TLV 配置格式的固件**（本仓库之前的版本用的是裸数组）会忽略旧块，
 参数回默认值，需要重新设置 + 标定一次；之后每次升级都会保留。
 
-### 进 OpenBootloader（CAN 升级，保留配置）
+### 升级固件（CAN OTA，保留配置）
 
 正常的固件升级走这条：让设备停在 `0x08000000` 的 OpenBootloader 里，再用
 CAN 把新的 app 镜像写进去。本固件**没有** USB/串口升级通道，bootloader 只认 CAN。
 
-```bash
-# 1) 让设备进 bootloader（门极关闭；带 USB 的开发板也可以串口菜单按 'b'）
-rmc call action.enter_bootloader_mode
+`rmc flash` 一条命令就完成"进 bootloader → 握手 → 擦除 → 写入 → 回读校验 →
+跳回 App → 核对"，等价于原来的 `rmc call action.enter_bootloader_mode` 加
+`tools/blcan.py upgrade` 两步：
 
-# 2) 用本仓库自带的 CAN 工具升级（tools/blcan.py，需要 pip install python-can pyserial；
-#    bootloader 固定 500 kbit/s、Classic 帧，支持 CANable(slcan) / PCAN）
-#    --channel 填 CANable 的串口（上面 rmc 自动找到的那个），或者用
-#    --interface pcan / socketcan
-python tools/blcan.py --channel COM3 sync
-python tools/blcan.py --channel COM3 upgrade --firmware build/mit_h473.bin \
-        --erase auto --addr 0x08008000 --chunk-size 256 --verify --go-addr 0x08008000
+```bash
+# CANable 在 COM3（--interface pcan / socketcan 同理）
+rmc --channel COM3 flash build/mit_h473.bin
+
+# Keil 产物自带地址，不用 --addr
+rmc --channel COM3 flash Keil/Objects/mit_h473.hex
+
+# 设备已经在 bootloader 里（上次升级中断 / 串口菜单按过 'b'）
+rmc --channel COM3 flash build/mit_h473.bin --no-enter
 ```
 
-- 工具的完整用法、诊断命令和故障排查见 [`tools/blcan_使用说明.md`](../tools/blcan_使用说明.md)；
-  协议契约（握手 ID、IWDG 喂狗、擦除范围）见 `docs/DEV.md`。
+- 工具先读一次设备信息（固件版本、`prefs_sequence`），再发
+  `action.enter_bootloader_mode`（门极必须关闭；非菜单态会自动先
+  `action.idle_mode`，标定进行中则直接报错），约 0.8 s 后按 bootloader 的固定
+  **500 kbit/s、Classic** 握手，只擦镜像覆盖的页、分块写入并逐块回读，最后跳回 App
+  并重新连上核对 `system.fw_version_*` / `system.prefs_loaded`。
+- 连不上 App（上次升级失败后停在 bootloader、或从坏镜像启动）时，`rmc flash` 会
+  **自动按 bootloader 继续**；写入/回读校验丢帧会自动重新握手、重试当前块。
+- `--addr` 只对 `.bin` 必需（默认 `0x08008000`）；`.hex` 自带段地址，一般不要传
+  `--addr`（传了会压平成从该地址开始的连续镜像）。
+- 后端和其它命令一致（slcan/pcan/socketcan/gs_usb/kvaser/…）。**socketcan 要自己
+  把速率配成 500 kbit/s**（`sudo ip link set can0 down && sudo ip link set can0 up
+  type can bitrate 500000`）；App 与 bootloader 速率不同时按提示分两步做。
+- **只擦镜像覆盖的页**（`--erase auto`）。工具没有整片擦选项：那会把 bootloader
+  和两页配置一起擦掉，之后只能用 J-Link 重烧 bootloader。镜像超出
+  `0x08008000..0x0807BFFF` 会被直接拒绝。
+- 返回码：`0` 成功、`1` 写入完成但升级后自检失败（连不上 App 或
+  `prefs_loaded=false`）、`2` 失败。
 - **进 bootloader 后不会再自动跳回 App**（要断电或 `go` 才离开），可以从容升级。
-- `--erase auto` 只擦镜像覆盖的页；**绝对不要用 `--erase mass`**——那会把 bootloader
-  和两页配置一起擦掉，之后只能用 J-Link 重烧 bootloader。
-- `build/mit_h473.bin` 是从 `0x08008000` 开始的原样镜像，所以 `--addr`/`--go-addr`
-  必须是 `0x08008000`（Keil 构建直接用 `Keil/Objects/mit_h473.hex` 时可省 `--addr`）。
 - 上电时不发 SYNC 的话，bootloader 等 200 ms 就跳回 App，正常使用感觉不到它的存在。
 - 升级完核对 `system.fw_version_*` 与 `system.prefs_loaded`，并确认 `config.*` 还在
   （见上一节）。
 - **变砖恢复**：app 区写坏也能救——bootloader 在 `0x08000000`，OTA/擦 app 都不会碰它。
-  让 CAN 工具持续发 `SYNC`（循环跑 `python tools/blcan.py sync`，或让主站一直发
-  ID `0x128` data `0x7F`），再给板子上电，200 ms 窗口内握手成功就停在 bootloader 里。
+  用 `rmc --channel COM3 recover build/mit_h473.bin --wait 60`：它不连 App，只按
+  bootloader 的 500 kbit/s 持续发 SYNC，每 2 s 提示一次，这时给板子上电/按复位，
+  抓到 bootloader 复位后 200 ms 的握手窗口就直接刷完并跳回 App。**只要 bootloader
+  还在就不需要 J-Link。** 不给固件（`rmc … recover --wait 60`）则只把设备停在
+  bootloader 里，随后可以再 `rmc flash <固件> --no-enter`。
+  低层工具 `tools/blcan.py sync` 循环发 SYNC 也可以，但 `rmc recover` 是它的自动化版。
+- 低层工具/诊断命令见 [`tools/blcan_使用说明.md`](../tools/blcan_使用说明.md)；
+  协议契约（握手 ID、IWDG 喂狗、擦除范围）见 `docs/DEV.md`。
 
 ### 进 DFU 引导程序（整片烧写）
 
