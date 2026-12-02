@@ -56,7 +56,7 @@ FD 下仲裁域由固件固定在 1 Mbit/s（`--bitrate` 保持 1000000），`--
 
 ```bash
 $ rmc
-rmc 0.2.0 — robot_mc endpoint tool (protocol 2)
+rmc 0.3.0 — robot_mc endpoint tool (protocol 2)
 ✓ 已连接 m0 | serial=0x0123456789ABCDEF | fw=1.0.6.2 | hw=4.2.89 | slcan COM3，1000000 bit/s（Classic） | 261 endpoints | CRC 0x5A31
 m0.<TAB> 补全；输入 help() 查看用法，exit 退出。
 
@@ -387,7 +387,7 @@ python tools/mc_ep.py --can --interface udp_multicast \
 python -m build
 python -m venv .venv-rmc
 .venv-rmc\Scripts\activate            # Linux: source .venv-rmc/bin/activate
-pip install dist/robotmc-0.2.0-py3-none-any.whl
+pip install dist/robotmc-0.3.0-py3-none-any.whl   # 版本号按 dist/ 里的实际文件
 rmc --version
 ```
 
@@ -403,6 +403,8 @@ CANable 不给 `--channel` 时会自动按 VID:PID 找串口。
 
 ```bash
 cd tools/rmc
+rm -rf dist                      # Windows: Remove-Item -Recurse -Force dist
+                                 # 旧版本留在 dist/ 里会让下面的 dist/* 一起上传并失败
 python -m build --no-isolation   # 生成 dist/；没有网络/构建隔离卡住时用 --no-isolation
 python -m twine check dist/*
 python -m twine upload --repository testpypi dist/*   # 可选：先发 TestPyPI
