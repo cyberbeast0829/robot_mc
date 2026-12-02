@@ -207,7 +207,7 @@ void config_apply_defaults(void){
 	COG_DETREND = 3;
 	COG_METHOD = 1;
 	COG_SWEEP_MS = 12000;
-	MIT_TAU_MAX = 5.0f;
+	MIT_TAU_MAX = 18.0f;
 	DT_COMP = 0.008f;
 	DT_COMP_TOL = 0.5f;
 	FRIC_COULOMB = 0.0f;
@@ -406,9 +406,9 @@ void config_apply_limits(void){
 	if(COG_METHOD > 1){COG_METHOD = 1;}
 	if(COG_SWEEP_MS < 500){COG_SWEEP_MS = 500;}
 	if(COG_SWEEP_MS > 20000){COG_SWEEP_MS = 20000;}
-	if(!isfinite(MIT_TAU_MAX)){MIT_TAU_MAX = 5.0f;}
+	if(!isfinite(MIT_TAU_MAX)){MIT_TAU_MAX = 18.0f;}
 	if(MIT_TAU_MAX < 0.0f){MIT_TAU_MAX = 0.0f;}
-	if(MIT_TAU_MAX > 40.0f){MIT_TAU_MAX = 40.0f;}
+	if(MIT_TAU_MAX > 80.0f){MIT_TAU_MAX = 80.0f;}
 	if(!isfinite(DT_COMP)){DT_COMP = 0.008f;}
 	if(DT_COMP < 0.0f){DT_COMP = 0.0f;}
 	if(DT_COMP > 0.012f){DT_COMP = 0.012f;}

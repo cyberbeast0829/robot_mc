@@ -228,8 +228,8 @@
  * ~1341 counts, ~65 % of the 2048-count span; the old 10 A -> 15 A was ~1117).
  * Raising this further requires checking both the analogue sense range and the
  * power-stage / shunt ratings. */
-#define I_MAX_LIMIT			12.0f			// Hard upper bound for I_MAX (A)
-#define I_OC_FAULT_FACTOR	1.5f			// Overcurrent latch threshold = factor * I_MAX
+#define I_MAX_LIMIT			80.0f			// Hard upper bound for I_MAX (A)
+#define I_OC_FAULT_FACTOR	1.2f			// Overcurrent latch threshold = factor * I_MAX
 
 /* Current controller
  *
