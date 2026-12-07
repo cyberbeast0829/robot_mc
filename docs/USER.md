@@ -692,6 +692,9 @@ rmc set command.p_des 1.0
 | `config.torque_lim` | 0 = 关 | **输出端**转矩上限（N·m，与 `command.t_ff`/`telemetry.torque` 同量纲）。0 = 不限 |
 | `config.fet_temp_en` / `_lo` / `_hi` | 关 / 75 / 95 °C | MOS 温度保护：`lo` 开始线性降流、到 `hi` 电流上限降到 0、超过 `hi+5 °C` 锁 `FAULT_FET_OT` |
 | `config.mot_temp_en` / `_lo` / `_hi` | 关 / 75 / 95 °C | 电机温度保护，同上（`FAULT_MOT_OT`） |
+| `config.stall_enable` | 0 = 关 | **堵转/卡死保护**（CSP/CSV）：有运动指令、电流接近上限、但转速不跟随，连续 `stall_time_ms` 后锁 `FAULT_STALL`。默认关 |
+| `config.stall_impedance_en` | 0 = 关 | 把堵转保护扩展到**带速度指令**的阻抗帧（MIT 的 `v_des≠0`；`v_des=0` 的重力保持不判）。⚠ TORQUE/CURRENT 帧不带运动指令，覆盖不到 |
+| `config.stall_time_ms` / `_v_min` / `_err_frac` / `_err_min` / `_i_frac` | 250 / 0.3 / 0.5 / 0.15 / 0.85 | 堵转判据的去抖时间与门限；调参见开发者手册“堵转 / 卡死保护”一节 |
 
 温度全程可读（即使保护关着）：`telemetry.mos_temp` / `telemetry.mot_temp`
 （`telemetry.temperature` 是 MOS 温度的别名）。
@@ -701,8 +704,8 @@ rmc set command.p_des 1.0
 > `foc.c` 里的多项式系数，**在校正前不要打开 `fet_temp_en` / `mot_temp_en`**。
 
 新增故障位：`4 = FAULT_UV`（欠压）、`32 = FAULT_FET_OT`（MOS 过温）、
-`64 = FAULT_MOT_OT`（电机过温）。清除方式与其他故障一样：`action.idle_mode`
-（回菜单即清）。
+`64 = FAULT_MOT_OT`（电机过温）、`128 = FAULT_STALL`（堵转/卡死）。
+清除方式与其他故障一样：`action.idle_mode`（回菜单即清）。
 
 ## 5. 标定
 
@@ -1131,6 +1134,7 @@ rmc --port COM7 call action.enter_dfu_mode
 | 高速跑一段时间后突然卸力、`telemetry.fault=2` | `FAULT_OC`：相电流超过 1.5×`config.i_max`（猛加速或高压纹波） | `action.idle_mode` 清故障；降 `accel_limit` 或确认 `i_max` 与电机匹配 |
 | `telemetry.fault=4` | `FAULT_UV`：母线低于 `config.vbus_uv_trip`（只在门极使能时判定） | 查电源/电池与线束压降；不需要就把它设 0 关掉 |
 | `telemetry.fault=32 / 64` | MOS / 电机过温（`hi + 5 °C`） | 降温；确认 `config.fet_temp_*` / `mot_temp_*` 的阈值合理；NTC 读数明显不对先看 `telemetry.mos_temp` 是否可信 |
+| `telemetry.fault=128` | `FAULT_STALL`：有运动指令但转子没跟上，电流接近上限并持续 `config.stall_time_ms` | 断电确认关节能自由转；排除卡阻后 `action.idle_mode` 清故障。偶尔误报就调大 `stall_time_ms` / `stall_err_min`、调小 `stall_i_frac`，或临时 `set config.stall_enable 0`；台架可先看 `telemetry.stall_timer` / `telemetry.stall_flags` 判断是哪一项满足 |
 | `set` 大转矩/大电流但输出被压住 | `config.torque_lim` 或 `config.i_dc_max` 生效了（或温度降流） | 读 `telemetry.torque` / `telemetry.i_bus` / `telemetry.mos_temp` 确认；把对应参数设 0 关闭 |
 | 使能电机没反应、串口提示 `Motor mode refused` | `config.pre_calibrated = false` | 重新 `call action.calibrate`；或确认标定数据有效后 `set config.pre_calibrated 1` |
 | 烧了新固件但行为没变（新参数不存在、遥测自相矛盾） | **其实没烧进去**：高 SWD 时钟下读回不稳，J-Link/Keil 的 verify 会失败但编程只写了一部分，设备继续跑旧镜像 | 用 `python tools/flash_jlink.py`（250 kHz + 分块写 + 回读校验）重烧；烧完核对 `system.prefs_loaded`、`config.kt` |

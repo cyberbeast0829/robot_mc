@@ -379,8 +379,120 @@ mech_power = i_q_filt · KT · GR · dtheta_mech       [W]
 CYBERBEAST 的 `0x44 QUERY_BUS`（第二字段）与 `0x47 QUERY_POWER`（电/机械功率）
 也已填上。
 
-## 电流环增益（k / ki 由标定的 R/L 推导）
+### 堵转 / 卡死保护（`FAULT_STALL`）
 
+现有 `FAULT_POS`（`motion_law.h` 的 `ml_pos_fault`）只覆盖 CSP，而且**只在位置环
+未被速度限幅饱和时**判定 —— 这正好漏掉最常见的重载/顶死场景：位置环顶着
+`v_max` 追赶时被堵住，误差一直很大但 `saturated` 恒为真，永远不会报。CSV 则完全
+没有“该动没动”的判据（MIT 的阻抗律也没有，除非主站给了 `v_des` 这个运动指令）。
+堵转保护补的就是这两个缺口。
+
+判据是三个与门（纯数学在 `Core/Inc/stall_law.h`，host 测
+`tools/test_stall_law.c`）：
+
+```
+v_ref = v_setpoint                      // CSP/CSV：速度环实际跟踪的参考（已过输入整形）
+      = command.v_des                    // 阻抗律：MIT 的 v_des（仅 STALL_IMP_EN）
+v_fb  = comm_encoder.velocity_fast / GR  // 输出轴
+i_ref = (i_cmd_max > 0) ? i_cmd_max : I_MAX   // 帧内/配置上限，不含温度降流
+
+G1  |v_ref|            > stall_v_min
+G2  |v_ref - v_fb|     > max(stall_err_frac·|v_ref|, stall_err_min)
+G3  |I|                 > stall_i_frac · i_ref
+```
+
+（`|I| = sqrt(i_d_filt² + i_q_filt²)`：MTPA/弱磁会把电流分到 Id，只看 Iq 会在强
+凸极电机上漏判。）
+
+连续 `config.stall_time_ms` 满足 → `controller.fault |= FAULT_STALL (1<<7)`，由
+`run_fsm()` 下一拍强进 `FAULT_MODE` 关栅；清除方式与其他故障一致（回菜单）。
+`i_d_filt/i_q_filt` 是已有的 38 Hz 调试滤波（`CURRENT_FILT_ALPHA`），dither 被它
+压掉，且**不进入任何控制路径**。
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `config.stall_enable` | 0 = 关 | 总开关（CSP/CSV） |
+| `config.stall_impedance_en` | 0 = 关 | 额外覆盖**带速度指令**的阻抗帧（MIT 的 `v_des≠0`） |
+| `config.stall_time_ms` | 250 | 去抖时间；必须长于正常加速/突破静摩擦，短于电机热时间常数 |
+| `config.stall_v_min` | 0.3 rad/s | 低于它视为“保持”，不布防（输出轴） |
+| `config.stall_err_frac` | 0.5 | 相对速度误差门限 |
+| `config.stall_err_min` | 0.15 rad/s | 绝对误差下限，必须高于测速噪声（本机 σ≈0.044） |
+| `config.stall_i_frac` | 0.85 | “在出力”的电流比例 |
+
+**布防条件**（`stall.c:stall_armed`）：`config.stall_enable`、已标定、
+`MOTOR_MODE`、门极使能；以下情况强制复位：`pos_hold`（界外冻结，明确不算跟随
+失败）、惯量/齿槽标定、`scope` 正在注入、离开电机模式/命令清零
+（`zero_commands()` 与 `fsm_enter_state(MOTOR_MODE)` 都会调 `stall_reset()`）。
+
+**timing / 带宽**：检测在 `run_fsm_slow()`（主循环 ~1 kHz），**不进 40 kHz 中断**，
+只读现有信号、不新增滤波器，因此不改变任何环路的相位/带宽，`timing.total_max`
+不应变化。`dt` 由 `loop_count` 的差算出并钳到 ≤0.1 s，和 `update_thermistors()`
+同一做法（主循环节奏不固定）。
+
+**误报与调参**（台架逐项确认）：
+
+- 重力保持 / MIT `v_des=0`：G1 不成立，不布防；这也是 `stall_impedance_en`
+  默认关的原因。
+- ⚠ **TORQUE(0x03) / CURRENT(0x04) 帧覆盖不到**：`cb_torque_like()` 每帧把
+  `v_des = 0`（纯力矩帧不带运动指令），所以 `stall_impedance_en` 打开也不会布防。
+  纯力矩下“电流顶满又不动”与“重力顶住”在物理上无法区分，只能靠
+  `config.torque_lim` 限幅（或以后加 I²t）。
+- 低速爬行 / 静摩擦 / dither：G3 要求电流接近上限，G2 的绝对下限高于测速噪声；
+  dither 幅值只有库仑摩擦的 10~30%，不会把均值顶到 0.85×上限。
+- `accel_limit` 设得比电机能力还大（`a_max = KT·GR·I_MAX/J`）时，控制器本来
+  就追不上斜坡，会被判成堵转 —— 这是**物理上真的推不动**，先核对 `accel_limit`。
+- 温度降流时 `i_ref` 仍按配置/帧上限，降流本身不会被当成堵转（否则一降流就跳）。
+
+上报：`telemetry.fault` 的 bit7；`telemetry.stall_timer`（去抖进度）与
+`telemetry.stall_flags`（G1/G2/G3）便于台架看门限；CYBERBEAST 归
+`CB_ERR_CONTROLLER (0x3)`、心跳 `err_flags` 的 CONTROLLER 位、`QUERY_ERROR`
+type 3/5。台架步骤：
+
+1. `action.reset_timing`，CSV 正常阶跃，确认 `timing.total_max` 与基线一致；
+2. CSP 长行程中途抱轴 / CSV 低速顶住，看 `telemetry.stall_timer` 上升 →
+   `FAULT_STALL`；`action.idle_mode` 清除；
+3. 重力保持（MIT `v_des=0`）、开 dither、开齿槽补偿、标定、`scope` 扫频期间
+   各跑一遍，确认不误报。
+
+台架脚本：`python tools/stall_test.py --port COMx status|csv|csp|verify`
+（`status` 只读；`csv/csp` 会临时打开保护并等跳闸；`verify` 跑正常往返确认不误报；
+退出时一定回菜单并恢复原参数）。
+
+### 台架验证（2026-12-07，MZW55 / GR 9 / 24 V·4 A 供电 / Keil 镜像 1.1.1，CANable slcan）
+
+走 CYBERBEAST（`config.can_baud` 1 Mbit/s Classic），控制帧 50~100 Hz，遥测走 SDO。
+**输出轴被机械夹具夹住**（有背隙，不是刚性锁死，实测夹持力约 2.9 A ≈ 0.83 N·m）。
+
+| 用例 | 条件 | 结果 |
+|---|---|---|
+| 不误报（CSV） | ±0.5 / ±0.4 rad/s 往返（dither 开启，`i_q≈1.2 A`，关节能在背隙内跟住） | `fault=0`、`stall_timer=0` |
+| 不误报（CSP） | `rmc bench` step ±0.2 rad、6 s、100 Hz | `fault=0` |
+| 不误报（MIT 保持） | `stall_impedance_en=1`，kp 20 / kd 1，`v_des=0`，3 s | `fault=0`、`stall_flags=0` |
+| **跳闸（CSV，真抱轴）** | 帧内限流 **1.5 A**、指令 1.0 rad/s | `i_q` 顶在 1.4~1.5 A、转速≈0（只有背隙抖动）→ **0.291 s** 锁 `FAULT_STALL` |
+| **跳闸（CSP，真抱轴）** | 同上、1 rad 台阶 | 0.289 s 锁 `FAULT_STALL`，关栅后 `i_q→0` |
+| 跳闸（3 A 限幅） | 指令 1.0 rad/s、限流 3 A | 电流爬升到 2.9 A 后 G3 才成立 → 0.385 s 跳闸（**去抖只从"真的顶到限幅"开始计时**） |
+| **跳闸（MIT，真抱轴）** | `stall_impedance_en=1`、kp 10 / kd 0.2、`v_des=1`、临时 `i_max=2 A` | `i_q=2.00 A`、速度 0、flags=7 → 0.29 s 锁 `FAULT_STALL` |
+| MIT 不误报（默认） | `stall_impedance_en=0`，同样帧顶 1.5 s | `fault=0`、flags=0（默认行为不变） |
+| 去抖可配 | `stall_time_ms=1000`、CSV 同上 | **0.98~1.0 s** 跳闸 |
+| 排除：scope | PASSIVE 捕获 2.56 s，同时 `i_q` 顶在限流、速度≈0 | `stall_flags=0`、不跳闸 |
+| 排除：惯量标定 | `action.measure_inertia` 全程 | `fault=0`（标定自身报 `system.inertia_status=4`，与本保护无关） |
+| 上报 | 心跳 / `0x45 QUERY_ERROR` | `err_flags=0x09`（AXIS\|CONTROLLER，AxisState 回 IDLE）、type3=128、type5=128；`action.idle_mode` 可清 |
+
+**timing A/B**（同工况 CSP step ±0.2 rad、6 s、100 Hz）：关闭 `total_max` 7192 /
+`total_avg` 2666 / `overrun` 201（486353 拍）；开启 7033 / 2674 / 209（482610 拍）。
+差异在 run-to-run 噪声内，**ISR 预算不受影响**（检测只在主循环）。丢拍率 0.041% vs
+0.043% 是基线固有（与 scope 一节记录的 ~0.04% 一致）。
+
+⚠ **锁转子时 `telemetry.i_bus` 只有 ~0.1 A**（24 V 供电）—— 这是对的：堵转没有机械
+功率，母线只出铜损（`1.5·I²·R_phase`），2 A 时约 0.6 W。所以"电源 4 A 限流"不是堵转
+工况的约束，**约束是绕组发热**；台架验证全程把相电流压在 ≤3 A，时间 < 1 s。
+
+⚠ **尚未做**：自由关节（无夹具）的 no-false-trip 回归。本次"不误报"用例的关节虽
+被夹住但能在背隙内跟住 0.4~0.5 rad/s（电流只有 ~1.2 A，远低于 0.85·12 A 的 G3
+门限），所以结论是"未饱和时不会误报"；整机装配后再跑一次
+`stall_test.py --channel COMx verify` 更稳妥。
+
+## 电流环增益（k / ki 由标定的 R/L 推导）
 `current_loop_retune()`（`foc.c`）按**标定出来**的 `config.r_phase` / `config.l_d` /
 `config.l_q` 做极点对消，把 `config.i_bw` 变成真正的穿越频率：
 

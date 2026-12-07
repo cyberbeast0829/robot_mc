@@ -18,6 +18,7 @@
 #include "position_sensor.h"
 #include "cogging.h"
 #include "scope.h"			// 电流环扫频（scope_apply/scope_capture/scope_poll）
+#include "stall.h"			// 堵转/卡死保护（主循环轮询 + 故障报告）
 #include "prefs_defs.h"		// config_apply_defaults() / config_apply_limits()
 
 extern uint32_t _reboot_cookie;
@@ -582,6 +583,10 @@ extern uint32_t _reboot_cookie;
 	  * 见 foc.c 的 mtpa_service() */
 	 mtpa_service();
 
+	 /* 堵转/卡死：主循环轮询（~1 kHz），只读现有信号；armed 条件在 stall.c 里。
+	  * 不放进 40 kHz 中断，避免占用已经很紧的周期预算 */
+	 stall_poll();
+
 	 /* 电流环扫频的结果合并/看门狗/导波形（重活，绝不能放在中断里）*/
 	 scope_poll();
 
@@ -802,6 +807,7 @@ extern uint32_t _reboot_cookie;
 			 if(controller.fault & FAULT_FET_OT){myprintf("  FET over-temperature: %.1f C (limit %.1f C)\r\n", controller.mos_temp, FET_TEMP_HI);}
 			 if(controller.fault & FAULT_MOT_OT){myprintf("  Motor over-temperature: %.1f C (limit %.1f C)\r\n", controller.mot_temp, MOT_TEMP_HI);}
 			 if(controller.fault & FAULT_POS){myprintf("  Position following error: %.3f rad (limit %.3f rad)\r\n", controller.pos_err, POS_ERROR_FAULT);}
+			 if(controller.fault & FAULT_STALL){myprintf("  Stall/jam: commanded %.2f rad/s, measured %.2f rad/s (limit %d ms)\r\n", stall_trip_v_ref(), stall_trip_v_fb(), STALL_TIME_MS);}
 			 if(controller.fault & FAULT_ESTOP){myprintf("  E-stop requested over CAN\r\n");}
 			 myprintf("  esc (or the CAN menu command) to clear\r\n");
 		 }

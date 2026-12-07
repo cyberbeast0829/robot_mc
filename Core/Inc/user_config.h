@@ -186,6 +186,13 @@ extern "C" {
  * ⚠ 惯量/齿槽标定期间自动跳过（那两套标定按 KT 的线性转矩关系整定）。 */
 #define MTPA_EN                 mtpa_en_flag			// 总开关（config.enable_mtpa）
 #define MTPA_ID_FRAC            __float_reg[65]			// |Id| ≤ frac·i_max（0.9；0 = 关闭）
+/* ---- 堵转 / 卡死保护（判据见 Core/Inc/stall_law.h，主循环见 Core/Src/stall.c）----
+ * 默认关。只覆盖 CSP/CSV；MIT/力矩/电流模式要 STALL_IMP_EN。 */
+#define STALL_V_MIN             __float_reg[66]			// 运动指令下限（输出轴 rad/s）
+#define STALL_ERR_FRAC          __float_reg[67]			// 相对速度误差门限
+#define STALL_ERR_MIN           __float_reg[68]			// 绝对速度误差下限（输出轴 rad/s）
+#define STALL_I_FRAC            __float_reg[69]			// 电流接近上限的比例
+#define STALL_TIME_MS           __int_reg[152]			// 连续满足判据的时间（ms）
 /* 布尔/标志类配置单独用 uint8_t 存：TLV 里 bool 记录只有 1 字节，塞进 __int_reg
  * （int）会只写低字节，虽然在小端上能用，但不如独立字节干净。 */
 #define PRE_CALIBRATED          pre_calibrated_flag		// 标定完成标志（0 = 未标定，禁止进电机模式）
@@ -196,12 +203,15 @@ extern "C" {
 #define COGGING_EN              cogging_en_flag				// 齿槽补偿开关（config.cogging_en）
 #define COGGING_VALID           cogging_valid_flag			// 齿槽补偿表有效（标定成功才置 1，config.cogging_valid）
 #define VEL_SCHED_EN            vel_sched_en_flag			// 速度环增益按测速滞后自动降带宽（config.vel_sched_en）
+#define STALL_EN                stall_en_flag				// 堵转保护总开关（config.stall_enable）
+#define STALL_IMP_EN            stall_imp_en_flag			// 堵转保护覆盖 MIT/力矩/电流模式（config.stall_impedance_en）
 extern uint8_t pre_calibrated_flag, fet_temp_en_flag, mot_temp_en_flag;
 extern uint8_t vel_limit_en_flag, torque_vel_lim_en_flag, mtpa_en_flag;
 extern uint8_t gear_ref_valid_flag;
 extern uint8_t gear_sec_reversed_flag;
 extern uint8_t cogging_en_flag, cogging_valid_flag;
 extern uint8_t vel_sched_en_flag;
+extern uint8_t stall_en_flag, stall_imp_en_flag;
 
 
 extern float __float_reg[];

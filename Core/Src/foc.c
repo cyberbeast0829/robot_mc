@@ -17,6 +17,7 @@
 #include "phase_current_law.h"
 #include "dtc_comp.h"
 #include "timing.h"
+#include "stall.h"
 #include <math.h>
 
 extern uint16_t adc_measurements_[3];
@@ -1122,6 +1123,9 @@ void zero_commands(ControllerStruct * controller){
 	 * （齿槽标定会清空自己的结果，见 cogging_abort） */
 	cogging_abort(controller);
 	controller->cog_ff = 0;
+
+	/* 堵转去抖计时也不能跨命令/状态复用 */
+	stall_reset();
 }
 
 /* ---- 位置指令的允许区间（通信层写 p_des 用）----------------------------

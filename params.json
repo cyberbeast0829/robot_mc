@@ -380,6 +380,84 @@
       "default": 0.0
     },
     {
+      "name": "config.stall_enable",
+      "type": "bool",
+      "access": "rw",
+      "ref": "STALL_EN",
+      "brief": "堵转/卡死保护总开关（CSP/CSV）。判据：|速度指令|>stall_v_min、速度误差>max(frac·|v_ref|, err_min)、实测电流幅值 |I|>frac·电流上限，连续 stall_time_ms 后锁存 FAULT_STALL（回菜单才清除）。默认关；MIT（v_des≠0）还要 config.stall_impedance_en，TORQUE/CURRENT 帧不带速度指令、不覆盖",
+      "persist": true,
+      "default": 0
+    },
+    {
+      "name": "config.stall_impedance_en",
+      "type": "bool",
+      "access": "rw",
+      "ref": "STALL_IMP_EN",
+      "brief": "把堵转保护扩展到**带速度指令**的阻抗帧（MIT 的 v_des≠0）。默认关 —— v_des=0 的 MIT 保持/重力顶住是正常工况，不该跳。⚠ TORQUE(0x03)/CURRENT(0x04) 帧本身不带运动指令（固件每帧把 v_des 清 0），所以纯力矩/电流模式**不在覆盖范围**：那里“电流顶满又不动”与“重力顶住”无法区分，只能靠 config.torque_lim 限幅",
+      "persist": true,
+      "default": 0
+    },
+    {
+      "name": "config.stall_time_ms",
+      "type": "int32",
+      "access": "rw",
+      "ref": "STALL_TIME_MS",
+      "min": 0,
+      "max": 60000,
+      "unit": "ms",
+      "brief": "连续满足堵转判据的时间。必须长于正常加速/突破静摩擦的时间、短于电机热时间常数；开 dither 时至少覆盖一个 dither 周期（电流用的是已滤波的 i_d/i_q，dither 被压掉）",
+      "persist": true,
+      "default": 250
+    },
+    {
+      "name": "config.stall_v_min",
+      "type": "float",
+      "access": "rw",
+      "ref": "STALL_V_MIN",
+      "min": 0.0,
+      "max": 200.0,
+      "unit": "rad/s",
+      "brief": "低于此速度指令视为“保持”而不是“运动”，不布防（输出轴）。必须明显高于测速噪声：本机输出轴 σ≈0.044 rad/s",
+      "persist": true,
+      "default": 0.3
+    },
+    {
+      "name": "config.stall_err_frac",
+      "type": "float",
+      "access": "rw",
+      "ref": "STALL_ERR_FRAC",
+      "min": 0.0,
+      "max": 1.0,
+      "unit": "",
+      "brief": "相对速度误差门限：|v_ref-v_fb| > frac·|v_ref| 才算“该走没走”。高速段留出正常跟随滞后",
+      "persist": true,
+      "default": 0.5
+    },
+    {
+      "name": "config.stall_err_min",
+      "type": "float",
+      "access": "rw",
+      "ref": "STALL_ERR_MIN",
+      "min": 0.0,
+      "max": 200.0,
+      "unit": "rad/s",
+      "brief": "绝对速度误差下限（输出轴），防止低速时相对门限落进测速噪声。本机 σ≈0.044 rad/s，建议 >=3σ",
+      "persist": true,
+      "default": 0.15
+    },
+    {
+      "name": "config.stall_i_frac",
+      "type": "float",
+      "access": "rw",
+      "ref": "STALL_I_FRAC",
+      "min": 0.0,
+      "max": 1.0,
+      "unit": "",
+      "brief": "实测电流幅值 |I| 达到电流上限的这个比例才算“在出力”（MTPA/弱磁会把电流分到 Id，所以不用 |i_q|）。分母用帧内/配置的电流上限，不含温度降流（降流时不能把正常限流当成堵转）",
+      "persist": true,
+      "default": 0.85
+    },
+    {
       "name": "config.pll_bandwidth",
       "type": "float",
       "access": "rw",
@@ -1424,6 +1502,21 @@
       "access": "r",
       "get": "controller.fault",
       "brief": "锁存的故障位（FAULT_x）"
+    },
+    {
+      "name": "telemetry.stall_timer",
+      "type": "float",
+      "access": "r",
+      "get": "stall_timer_s()",
+      "unit": "s",
+      "brief": "堵转判据已连续满足的时间（去抖进度）；达到 config.stall_time_ms 时锁存 FAULT_STALL"
+    },
+    {
+      "name": "telemetry.stall_flags",
+      "type": "uint8",
+      "access": "r",
+      "get": "stall_flags()",
+      "brief": "最近一拍堵转判据的三个与门：bit0 有运动指令、bit1 该走没走、bit2 电流接近上限"
     },
     {
       "name": "telemetry.gate_drive",

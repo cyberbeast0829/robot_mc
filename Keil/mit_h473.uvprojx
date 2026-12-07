@@ -475,6 +475,11 @@
               <FilePath>..\Core\Src\scope.c</FilePath>
             </File>
             <File>
+              <FileName>stall.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\stall.c</FilePath>
+            </File>
+            <File>
               <FileName>motion.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\Core\Src\motion.c</FilePath>

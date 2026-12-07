@@ -75,7 +75,7 @@ Two equivalent builds produce the same firmware:
   Bench-verify with the **Keil** image (`Keil/Objects/mit_h473.axf`) until this is fixed, and
   don't conclude "the firmware is broken" from a `make` image symptom.
 - Testing: `make check` (generated tables/docs are current) and `make hosttest`
-  (`tools/test_{prefs_codec,can_cyberbeast,motion_law,dual_gear,cogging,scope_law,endpoint_proto}.c`,
+  (`tools/test_{prefs_codec,can_cyberbeast,motion_law,stall_law,dual_gear,cogging,scope_law,endpoint_proto}.c`,
   no target hardware) are the only automated checks; `make hosttest-py`
   (`tools/test_mc_ep_can.py`, needs `python-can`, fake device on a virtual bus)
   covers the host tool's CAN transport; `make hosttest-rmc`
@@ -84,7 +84,8 @@ Two equivalent builds produce the same firmware:
   Everything else is verified by a clean build + bench testing by the maintainer
   (`tools/cb_bench.py` drives the CYBERBEAST platform over slcan: `--stage-a/-b/-c/-c-static/-d`,
   `--reset-test`, `--timeout-test`; `tools/csv_csp_test.py` drives the velocity/position
-  loops over USB: `plain|csv|csp|timeout|sweep`; `tools/gear_test.py` verifies the dual-gear
+  loops over USB: `plain|csv|csp|timeout|sweep`; `tools/stall_test.py` drives the
+  stall/jam protection over USB: `status|csv|csp|verify`; `tools/gear_test.py` verifies the dual-gear
   absolute position over USB CDC: `check|verify|powercycle|capture|zero|ratio`;
   `tools/blcan.py` drives the OpenBootloader over CAN for OTA: `sync|version|id|read|write|
   erase|go|upgrade` — usage in `tools/blcan_使用说明.md`; the integrated one-command
@@ -442,6 +443,14 @@ Invariants carried from upstream — keep them:
 - `commutate()` 每拍算一次电流上限：`I_MAX` × 温度降流（`[lo,hi]` 线性）× 
   `config.torque_lim/(KT·GR)`，再按估算母线电流 `config.i_dc_max` 回压指令。
   温度保护关闭时**完全不影响** `I_MAX`。
+- **堵转/卡死保护**（`config.stall_enable`，默认关）：判据在 `Core/Inc/stall_law.h`，
+  主循环 `Core/Src/stall.c:stall_poll()`，**不进 40 kHz 中断**。三与门：
+  `|v_ref|>stall_v_min`、`|v_ref−v_fb|>max(frac·|v_ref|, err_min)`、
+  `|I|>frac·i_cmd_max`（I 用 dq 幅值，MTPA 下不能用 |i_q|），连续 `stall_time_ms` 锁 `FAULT_STALL (1<<7)`。
+  CSP/CSV 默认覆盖；MIT 的 `v_des≠0`（真正的运动指令）要 `config.stall_impedance_en`，
+  TORQUE/CURRENT 帧固件每帧把 `v_des` 清 0、**覆盖不到**；`pos_hold`、惯量/齿槽
+  标定、scope 注入期间不布防。它补的是 `FAULT_POS` 在“顶速追赶时被堵”的盲区，
+  **不要改 `FAULT_POS` 的语义**（未饱和才判定）。
 - **NTC 温度在主循环算**（`update_thermistors()`，从 `run_fsm_slow()` 第一件事调用），
   不在 40 kHz 中断里算；`dt` 由 `controller.loop_count` 的差得出（主循环没有固定周期）。
   换算照搬 ODrive `ThermistorCurrentLimiter` 的四阶多项式 + 两级 0.1 s 低通，

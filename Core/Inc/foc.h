@@ -21,6 +21,7 @@
 #define FAULT_UV		(1<<4)		// bus undervoltage (config.vbus_uv_trip, gate drive only)
 #define FAULT_FET_OT	(1<<5)		// MOS/FET over-temperature (config.fet_temp_*)
 #define FAULT_MOT_OT	(1<<6)		// motor over-temperature (config.mot_temp_*)
+#define FAULT_STALL		(1<<7)		// stall / jam: commanded motion but no movement at current limit
 
 /* Control law selection for MOTOR_MODE (motion.c).  The default is the
  * impedance law that MIT / legacy / torque / current frames have always used;
