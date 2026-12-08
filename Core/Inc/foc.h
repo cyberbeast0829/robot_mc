@@ -22,6 +22,7 @@
 #define FAULT_FET_OT	(1<<5)		// MOS/FET over-temperature (config.fet_temp_*)
 #define FAULT_MOT_OT	(1<<6)		// motor over-temperature (config.mot_temp_*)
 #define FAULT_STALL		(1<<7)		// stall / jam: commanded motion but no movement at current limit
+#define FAULT_OVERLOAD	(1<<8)		// winding thermal overload (I2t model, config.overload_*)
 
 /* Control law selection for MOTOR_MODE (motion.c).  The default is the
  * impedance law that MIT / legacy / torque / current frames have always used;
@@ -114,6 +115,8 @@ typedef struct{
     float p_elec;                                           // 估算电功率（W，见 commutate）
     float mech_power;                                       // 机械功率（W）：输出端转矩 × 输出轴角速度
     float temp_i_lim;                                        // 温度降流 + 转矩上限后的电流上限（A，debug）
+    float i_overload_cap;                                    // 过载热 fold-back 后的电流上限（A，主循环 overload_poll 写；关闭时 = I_MAX）
+    float i_lim_base;                                        // 温度/转矩限幅后的瞬时上限（A，热 fold-back 之前；overload_poll 用它做插值起点）
     uint16_t uv_cycles;                                     // 欠压去抖计数（控制周期）
 
     /* ---- 速度环 / 位置环（motion.c；CTRL_IMPEDANCE 下不用这些字段）----

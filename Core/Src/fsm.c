@@ -19,6 +19,7 @@
 #include "cogging.h"
 #include "scope.h"			// 电流环扫频（scope_apply/scope_capture/scope_poll）
 #include "stall.h"			// 堵转/卡死保护（主循环轮询 + 故障报告）
+#include "overload.h"		// 绕组过载热模型（I²t，主循环轮询）
 #include "prefs_defs.h"		// config_apply_defaults() / config_apply_limits()
 
 extern uint32_t _reboot_cookie;
@@ -587,6 +588,14 @@ extern uint32_t _reboot_cookie;
 	  * 不放进 40 kHz 中断，避免占用已经很紧的周期预算 */
 	 stall_poll();
 
+	 /* 绕组过载：一阶热模型（q 单位 A²，τ·dq/dt = I²−q），同样只在主循环。
+	  * 关闭时仍然冷却/积分，打开后热状态是真实的 */
+	 overload_poll();
+	 if(overload_take_warn_event()){
+		 myprintf("\r\nOVERLOAD WARNING: thermal %.0f%%, I_cont %.2f A, limit %.2f A\r\n",
+		          100.0f*overload_h(), OVERLOAD_CURRENT, overload_cap());
+	 }
+
 	 /* 电流环扫频的结果合并/看门狗/导波形（重活，绝不能放在中断里）*/
 	 scope_poll();
 
@@ -806,6 +815,7 @@ extern uint32_t _reboot_cookie;
 			 if(controller.fault & FAULT_OC){myprintf("  Overcurrent: phase current hit %.1f A (limit %.1f A)\r\n", controller.fault_iabs, controller.i_oc_limit);}
 			 if(controller.fault & FAULT_FET_OT){myprintf("  FET over-temperature: %.1f C (limit %.1f C)\r\n", controller.mos_temp, FET_TEMP_HI);}
 			 if(controller.fault & FAULT_MOT_OT){myprintf("  Motor over-temperature: %.1f C (limit %.1f C)\r\n", controller.mot_temp, MOT_TEMP_HI);}
+			 if(controller.fault & FAULT_OVERLOAD){myprintf("  Overload: thermal %.0f%% (I=%.2f A, I_cont=%.2f A, tau=%.0f s)\r\n", 100.0f*overload_trip_h(), overload_trip_i(), OVERLOAD_CURRENT, OVERLOAD_TAU);}
 			 if(controller.fault & FAULT_POS){myprintf("  Position following error: %.3f rad (limit %.3f rad)\r\n", controller.pos_err, POS_ERROR_FAULT);}
 			 if(controller.fault & FAULT_STALL){myprintf("  Stall/jam: commanded %.2f rad/s, measured %.2f rad/s (limit %d ms)\r\n", stall_trip_v_ref(), stall_trip_v_fb(), STALL_TIME_MS);}
 			 if(controller.fault & FAULT_ESTOP){myprintf("  E-stop requested over CAN\r\n");}

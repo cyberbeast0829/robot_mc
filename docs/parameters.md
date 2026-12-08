@@ -116,6 +116,12 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.cogging_method` | 238 | int32 | rw |  | 0 .. 1 | 1 | 是 | 标定方法：1 = 匀速扫描（默认，约 10 s）—— 转子匀速转一圈再反向转回来，按转子位置分箱累积速度环输出；动摩擦是常值且两向相反，平均后抵消，没有静摩擦误差。0 = 逐点停住读积分器 —— 测的是纯静态力矩，但静摩擦（本机粘滞带 ±0.15 A）会把 0.02 A 量级的齿槽信号淹没，台架实测幅值偏大 3 倍、相位差 60°，不推荐 |
 | `config.cogging_sweep_ms` | 239 | int32 | rw | ms | 500 .. 20000 | 12000 | 是 | 扫描法：一个转子机械圈走多少毫秒（默认 8000 = 0.125 圈/s，齿槽基波约 3~15 Hz，远低于速度环带宽）。台架实测：2000/4000/8000/16000 对应两遍差异 0.243/0.111/0.043/0.032 A（信号约 0.055 A）；已经加了 90 Hz 二阶低通，默认值够用。调慢更干净但更久（两圈合计约 2×该值） |
 | `config.cogging_index` | 225 | int32 | rw |  | 0 .. 1023 | 0 | 否 | 诊断游标：配合 telemetry.cogging_value 逐个读表（tools/cogging_test.py dump 用），不持久化 |
+| `config.overload_enable` | 309 | bool | rw |  | — | 0 | 是 | 绕组过载（I²t 热模型）总开关。默认关；还要设置 config.overload_current>0 才真正生效。q 是热状态（τ·dq/dt=I²−q，单位 A²），h=q/I_c²：h≥overload_warn 只预警，h≥1 锁 FAULT_OVERLOAD。可选 fold-back 见 config.overload_foldback。功率级仍由 NTC + 瞬时过流保护 |
+| `config.overload_current` | 310 | float | rw | A | 0.0 .. 40.0 | 0.0 | 是 | 热极限电流 I_c——**峰值相电流幅值**（与 config.i_max / telemetry.i_q 同量纲，不是 RMS）。稳态时它使绕组达到额定温升。数据手册的连续电流是 RMS：I_c = √2 × I_rms,连续 × (0.8~1.0)，0.8~1.0 用来覆盖 R(T) 未补偿（100 °C 铜阻比 25 °C 高约 30%）。例：连续 4 A RMS → I_c ≈ 4.5~5.7 A。0 = 不配置（模型不动作） |
+| `config.overload_tau` | 311 | float | rw | s | 0.0 .. 3600.0 | 30.0 | 是 | 绕组热时间常数 τ（s）。冷态跳闸时间 = τ·ln(S/(S−1))，S=(I/I_c)²；典型小型伺服绕组热斑 5~60 s。τ 越小越保守；0 = 关闭积分 |
+| `config.overload_cool_tau` | 312 | float | rw | s | 0.0 .. 3600.0 | 0.0 | 是 | 停机冷却时间常数（s）。0 = 沿用 overload_tau；电流低于 5% I_c 时用它（机壳/散热器冷却更慢时可设得比加热 τ 大） |
+| `config.overload_warn` | 313 | float | rw |  | 0.0 .. 1.0 | 0.8 | 是 | 热容量预警阈值（0..1，默认 0.8）：h=q/I_c² 超过它置 telemetry.overload_state 的 WARN 位并串口打印一次，不动作。带 5% 回差 |
+| `config.overload_foldback` | 314 | float | rw |  | 0.0 .. 1.0 | 0.0 | 是 | 热 fold-back：h=1 时允许的电流上限 = 该值 × overload_current（0 = 关闭，只预警+跳闸）。h 从 overload_warn 到 1 线性把电流上限从**当前标称上限**（config.i_max 经温度/转矩限幅后，即 telemetry.overload_cap 在未降流时的值）压到该值；默认 0，避免机器人关节静默掉力 |
 
 ## command：运行命令（电机模式下有效）
 
@@ -248,6 +254,9 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `telemetry.scope_overshoot` | 262 | float | r | % | — | — | 否 | 阶跃超调（相对阶跃幅度，取实测稳态值） |
 | `telemetry.scope_settle` | 264 | float | r | s | — | — | 否 | 阶跃进入 ±2% 带的时间（在 0.8 ms 箱式平均上判、要求连续保持 1 ms）；-1 表示捕获窗内没稳定 |
 | `telemetry.scope_t90` | 263 | float | r | s | — | — | 否 | 阶跃的 10%→90% 上升时间；-1 表示没找到（幅度太小或已经发散） |
+| `telemetry.overload_state` | 315 | uint8 | r |  | — | — | 否 | 过载状态位：bit0 ACTIVE、bit1 WARN、bit2 FOLD、bit3 TRIP、bit4 INVALID（输入非有限，q 冻结） |
+| `telemetry.overload_h` | 316 | float | r |  | — | — | 否 | 热容量占用率 h=q/I_c²（0..1，×100 = %）。未配置 overload_current 时为 0；保护关闭时仍报告真实热状态（q 一直在冷却，不会因为关开关而清零） |
+| `telemetry.overload_cap` | 317 | float | r | A | — | — | 否 | 热 fold-back 后的电流上限（A）；关闭/未预警时 = 当前标称上限（config.i_max 经温度/转矩限幅后） |
 
 ## timing：ISR 耗时统计（只读）
 

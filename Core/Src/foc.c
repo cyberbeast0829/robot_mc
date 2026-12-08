@@ -280,6 +280,8 @@ void init_controller_params(ControllerStruct *controller){
     controller->mtpa_id = 0.0f;
     controller->mtpa_iq_cmd = 0.0f;
     controller->i_q_peak = I_MAX;
+    controller->i_overload_cap = I_MAX;
+    controller->i_lim_base = I_MAX;
     /* 低边采样窗口阈值（analog_sample / phase_current_law.h）：AR 运行期不变，
      * 所以在这里换算一次，40 kHz 中断里只剩一次比较。必须在 MX_TIM1_Init() 之后 */
     controller->i_min_low_ticks = (uint32_t)(I_SAMPLE_MIN_LOW_FRAC*(float)TIM_PWM->AR + 0.5f);
@@ -320,6 +322,8 @@ void reset_foc(ControllerStruct *controller){
      * 否则进电机模式的第一拍 torque_control() 会用上一次留下的（可能是 0）上限 */
     controller->i_max = I_MAX;
     controller->temp_i_lim = I_MAX;
+    controller->i_overload_cap = I_MAX;
+    controller->i_lim_base = I_MAX;
     controller->pcl_check_needed = 1;
     /* MTPA 状态同样清零：进电机模式的第一拍 torque_control() 只用 KT 换算，
      * 别让上一次留下的 Id/kt_eff 参与转矩限幅 */
@@ -795,6 +799,14 @@ void commutate(ControllerStruct *controller, EncoderStruct *encoder)
                    }
                }
            }
+           /* 过载热 fold-back：主循环 overload_poll() 算好的上限，只压不抬。
+            * 放在温度/转矩限幅之后、i_q_peak 之前，MTPA 的饱和点也按实际小圆收口。
+            * i_lim_base 是热 fold-back 之前的标称上限，主循环用它做插值起点，
+            * 不能直接用 i_max（它已经含上一拍的 fold-back，会形成棘轮） */
+           controller->i_lim_base = i_lim;
+           if (OVERLOAD_EN && (controller->i_overload_cap < i_lim)) {
+               i_lim = controller->i_overload_cap;
+           }
            controller->i_max = i_lim;
            controller->temp_i_lim = i_lim;
 
@@ -950,6 +962,7 @@ void commutate_open_loop(ControllerStruct *controller, EncoderStruct *encoder)
        controller->v_max = OVERMODULATION*controller->v_bus_filt*(DTC_MAX-DTC_MIN)*SQRT1_3;
        controller->v_margin = controller->v_max - controller->v_ref;
        controller->i_max = I_MAX; //I_MAX*(!controller->otw_flag) + I_MAX_CONT*controller->otw_flag;
+       controller->i_lim_base = I_MAX;
 
 
        if(controller->i_q > controller->i_mag_max){

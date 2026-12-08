@@ -237,7 +237,7 @@ static uint8_t cb_error_code(void)
     if ((controller.fault & FAULT_OV) || (controller.fault & FAULT_UV)) { return CB_ERR_VOLTAGE; }
     if (controller.fault & FAULT_OC)    { return CB_ERR_OVER_CURRENT; }
     if (controller.fault & (FAULT_POS | FAULT_STALL)) { return CB_ERR_CONTROLLER; }
-    /* 过温没有专用错误码（协议里只有 0~0x9/0xF 这几个），归到 MULTIPLE；
+    /* 过温/热过载没有专用错误码（协议里只有 0~0x9/0xF 这几个），归到 MULTIPLE；
      * 精确原因读 telemetry.fault 或 0x45 QUERY_ERROR */
     if (controller.fault != 0)          { return CB_ERR_MULTIPLE; }
     /* 只有真正在闭环里才可能“命令超时”；出 MOTOR 后 timeout 计数保留旧值，
@@ -727,7 +727,7 @@ static void cb_send_heartbeat(void)
 
     uint8_t err_flags = 0;
     if (controller.fault != 0) { err_flags |= 0x01; }                       /* AXIS */
-    if (controller.fault & (FAULT_OC | FAULT_MOT_OT)) { err_flags |= 0x02; } /* MOTOR */
+    if (controller.fault & (FAULT_OC | FAULT_MOT_OT | FAULT_OVERLOAD)) { err_flags |= 0x02; } /* MOTOR */
     if (controller.fault & (FAULT_POS | FAULT_STALL)) { err_flags |= 0x08; } /* CONTROLLER */
     if (controller.fault & (FAULT_OV | FAULT_UV | FAULT_FET_OT)) { err_flags |= 0x10; }  /* BOARD */
 
@@ -777,7 +777,7 @@ static void cb_query_error(const can_frame_t *f)
     uint8_t type = f->data[0];
     uint32_t value = 0;
     switch (type) {
-    case 0:  value = controller.fault & FAULT_OC; break;                    /* motor */
+    case 0:  value = controller.fault & (FAULT_OC | FAULT_OVERLOAD); break; /* motor */
     case 3:  value = controller.fault & (FAULT_POS | FAULT_STALL); break;   /* controller */
     case 4:  value = controller.fault & (FAULT_OV | FAULT_UV); break;       /* system: 母线电压 */
     case 5:  value = controller.fault; break;                               /* axis */

@@ -695,6 +695,16 @@ rmc set command.p_des 1.0
 | `config.stall_enable` | 0 = 关 | **堵转/卡死保护**（CSP/CSV）：有运动指令、电流接近上限、但转速不跟随，连续 `stall_time_ms` 后锁 `FAULT_STALL`。默认关 |
 | `config.stall_impedance_en` | 0 = 关 | 把堵转保护扩展到**带速度指令**的阻抗帧（MIT 的 `v_des≠0`；`v_des=0` 的重力保持不判）。⚠ TORQUE/CURRENT 帧不带运动指令，覆盖不到 |
 | `config.stall_time_ms` / `_v_min` / `_err_frac` / `_err_min` / `_i_frac` | 250 / 0.3 / 0.5 / 0.15 / 0.85 | 堵转判据的去抖时间与门限；调参见开发者手册“堵转 / 卡死保护”一节 |
+| `config.overload_enable` | 0 = 关 | **绕组过载（I²t 热模型）**总开关；还要 `overload_current>0` 才真正动作。热容量 `h≥80%` 预警，`h≥100%` 锁 `FAULT_OVERLOAD`。默认关 |
+| `config.overload_current` | 0 = 未配置 | 热极限电流 `I_c`：**峰值幅值**（与 `config.i_max`/`telemetry.i_q` 同量纲），取 `√2 × 数据手册连续 RMS 电流 × (0.8~1.0)`；0 = 不动作 |
+| `config.overload_tau` / `_cool_tau` | 30 s / 0 | 绕组热时间常数（0 = 关闭积分）；停机冷却 0 = 沿用加热 τ（典型小型伺服热斑 5~60 s） |
+| `config.overload_warn` / `_foldback` | 0.8 / 0 | 预警比例（带 5% 回差）；fold-back 0 = 只预警+跳闸，>0 = h=1 时把电流上限压到该比例×`I_c` |
+
+过载是**热积分**，不是瞬时电流：`telemetry.overload_h`（0..1）是热容量占用率，
+`telemetry.overload_state` 的 WARN/FOLD/TRIP 位见开发者手册。上电按冷态处理（热记忆
+只在本次上电内有效）；温度降流与过载 fold-back 取较小值。⚠ 关掉 `overload_enable`
+**不会**清掉热状态：h 仍按 τ 冷却，刚跳闸后重进电机模式会立刻再跳，等 h 降下来。
+调参见开发者手册“过载保护（I²t 热模型）”一节。
 
 温度全程可读（即使保护关着）：`telemetry.mos_temp` / `telemetry.mot_temp`
 （`telemetry.temperature` 是 MOS 温度的别名）。
@@ -704,7 +714,8 @@ rmc set command.p_des 1.0
 > `foc.c` 里的多项式系数，**在校正前不要打开 `fet_temp_en` / `mot_temp_en`**。
 
 新增故障位：`4 = FAULT_UV`（欠压）、`32 = FAULT_FET_OT`（MOS 过温）、
-`64 = FAULT_MOT_OT`（电机过温）、`128 = FAULT_STALL`（堵转/卡死）。
+`64 = FAULT_MOT_OT`（电机过温）、`128 = FAULT_STALL`（堵转/卡死）、
+`256 = FAULT_OVERLOAD`（绕组热过载）。
 清除方式与其他故障一样：`action.idle_mode`（回菜单即清）。
 
 ## 5. 标定
@@ -1135,6 +1146,9 @@ rmc --port COM7 call action.enter_dfu_mode
 | `telemetry.fault=4` | `FAULT_UV`：母线低于 `config.vbus_uv_trip`（只在门极使能时判定） | 查电源/电池与线束压降；不需要就把它设 0 关掉 |
 | `telemetry.fault=32 / 64` | MOS / 电机过温（`hi + 5 °C`） | 降温；确认 `config.fet_temp_*` / `mot_temp_*` 的阈值合理；NTC 读数明显不对先看 `telemetry.mos_temp` 是否可信 |
 | `telemetry.fault=128` | `FAULT_STALL`：有运动指令但转子没跟上，电流接近上限并持续 `config.stall_time_ms` | 断电确认关节能自由转；排除卡阻后 `action.idle_mode` 清故障。偶尔误报就调大 `stall_time_ms` / `stall_err_min`、调小 `stall_i_frac`，或临时 `set config.stall_enable 0`；台架可先看 `telemetry.stall_timer` / `telemetry.stall_flags` 判断是哪一项满足 |
+| `telemetry.fault=256` | `FAULT_OVERLOAD`：绕组热模型到 100%（**持续**过载，不是瞬时过流） | 看 `telemetry.overload_h` / `overload_cap`；等 h 冷却下降后 `action.idle_mode` 清故障。确认 `overload_current`/`overload_tau` 与电机匹配（连续电流×0.8~1.0、热时间常数）；误跳就调大，或临时 `set config.overload_enable 0` |
+| 串口周期性打印 `OVERLOAD WARNING` | 热容量超过 `config.overload_warn`（默认 80%），还没到跳闸 | 正常预警；读 `telemetry.overload_h` 看余量，降低持续负载或调大 `overload_current`/`overload_warn` |
+| 跑在约 0.7×额定连续电流、一个 τ 后就跳 | 把数据手册的 **RMS** 连续电流直接填进了 `config.overload_current`（它是峰值幅值） | 乘 √2 重填：`I_c = √2 × I_rms × (0.8~1.0)` |
 | `set` 大转矩/大电流但输出被压住 | `config.torque_lim` 或 `config.i_dc_max` 生效了（或温度降流） | 读 `telemetry.torque` / `telemetry.i_bus` / `telemetry.mos_temp` 确认；把对应参数设 0 关闭 |
 | 使能电机没反应、串口提示 `Motor mode refused` | `config.pre_calibrated = false` | 重新 `call action.calibrate`；或确认标定数据有效后 `set config.pre_calibrated 1` |
 | 烧了新固件但行为没变（新参数不存在、遥测自相矛盾） | **其实没烧进去**：高 SWD 时钟下读回不稳，J-Link/Keil 的 verify 会失败但编程只写了一部分，设备继续跑旧镜像 | 用 `python tools/flash_jlink.py`（250 kHz + 分块写 + 回读校验）重烧；烧完核对 `system.prefs_loaded`、`config.kt` |

@@ -172,6 +172,7 @@ HOSTTEST_DTC = $(BUILD_DIR)/test_dtc_comp
 HOSTTEST_MTPA = $(BUILD_DIR)/test_mtpa
 HOSTTEST_SLCAN = $(BUILD_DIR)/test_slcan_codec
 HOSTTEST_STALL = $(BUILD_DIR)/test_stall_law
+HOSTTEST_OL = $(BUILD_DIR)/test_overload_law
 
 hosttest: $(BUILD_DIR)
 	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_prefs_codec.c Core/Src/prefs_codec.c -lm -o $(HOSTTEST)
@@ -198,6 +199,8 @@ hosttest: $(BUILD_DIR)
 	./$(HOSTTEST_SLCAN)
 	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_stall_law.c -lm -o $(HOSTTEST_STALL)
 	./$(HOSTTEST_STALL)
+	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_overload_law.c -lm -o $(HOSTTEST_OL)
+	./$(HOSTTEST_OL)
 
 # 上位机侧的 CAN 传输（rmc 包）：用 python-can 的 virtual 总线模拟设备，
 # 不需要硬件/适配器，但要 `pip install python-can`（所以不并进 hosttest）。

@@ -1196,6 +1196,73 @@
       "default": 0
     },
     {
+      "name": "config.overload_enable",
+      "type": "bool",
+      "access": "rw",
+      "ref": "OVERLOAD_EN",
+      "brief": "绕组过载（I²t 热模型）总开关。默认关；还要设置 config.overload_current>0 才真正生效。q 是热状态（τ·dq/dt=I²−q，单位 A²），h=q/I_c²：h≥overload_warn 只预警，h≥1 锁 FAULT_OVERLOAD。可选 fold-back 见 config.overload_foldback。功率级仍由 NTC + 瞬时过流保护",
+      "persist": true,
+      "default": 0
+    },
+    {
+      "name": "config.overload_current",
+      "type": "float",
+      "access": "rw",
+      "ref": "OVERLOAD_CURRENT",
+      "min": 0.0,
+      "max": 40.0,
+      "unit": "A",
+      "brief": "热极限电流 I_c——**峰值相电流幅值**（与 config.i_max / telemetry.i_q 同量纲，不是 RMS）。稳态时它使绕组达到额定温升。数据手册的连续电流是 RMS：I_c = √2 × I_rms,连续 × (0.8~1.0)，0.8~1.0 用来覆盖 R(T) 未补偿（100 °C 铜阻比 25 °C 高约 30%）。例：连续 4 A RMS → I_c ≈ 4.5~5.7 A。0 = 不配置（模型不动作）",
+      "persist": true,
+      "default": 0.0
+    },
+    {
+      "name": "config.overload_tau",
+      "type": "float",
+      "access": "rw",
+      "ref": "OVERLOAD_TAU",
+      "min": 0.0,
+      "max": 3600.0,
+      "unit": "s",
+      "brief": "绕组热时间常数 τ（s）。冷态跳闸时间 = τ·ln(S/(S−1))，S=(I/I_c)²；典型小型伺服绕组热斑 5~60 s。τ 越小越保守；0 = 关闭积分",
+      "persist": true,
+      "default": 30.0
+    },
+    {
+      "name": "config.overload_cool_tau",
+      "type": "float",
+      "access": "rw",
+      "ref": "OVERLOAD_COOL_TAU",
+      "min": 0.0,
+      "max": 3600.0,
+      "unit": "s",
+      "brief": "停机冷却时间常数（s）。0 = 沿用 overload_tau；电流低于 5% I_c 时用它（机壳/散热器冷却更慢时可设得比加热 τ 大）",
+      "persist": true,
+      "default": 0.0
+    },
+    {
+      "name": "config.overload_warn",
+      "type": "float",
+      "access": "rw",
+      "ref": "OVERLOAD_WARN",
+      "min": 0.0,
+      "max": 1.0,
+      "brief": "热容量预警阈值（0..1，默认 0.8）：h=q/I_c² 超过它置 telemetry.overload_state 的 WARN 位并串口打印一次，不动作。带 5% 回差",
+      "persist": true,
+      "default": 0.8
+    },
+    {
+      "name": "config.overload_foldback",
+      "type": "float",
+      "access": "rw",
+      "ref": "OVERLOAD_FOLDBACK",
+      "min": 0.0,
+      "max": 1.0,
+      "brief": "热 fold-back：h=1 时允许的电流上限 = 该值 × overload_current（0 = 关闭，只预警+跳闸）。h 从 overload_warn 到 1 线性把电流上限从**当前标称上限**（config.i_max 经温度/转矩限幅后，即 telemetry.overload_cap 在未降流时的值）压到该值；默认 0，避免机器人关节静默掉力",
+      "persist": true,
+      "default": 0.0
+    },
+    {
       "name": "command.t_ff",
       "type": "float",
       "access": "rw",
@@ -2035,6 +2102,139 @@
       "brief": "诊断：最近一次标定反转那一遍在 config.cogging_index 处的原始测量值"
     },
     {
+      "name": "telemetry.scope_state",
+      "type": "uint8",
+      "access": "r",
+      "get": "scope_state()",
+      "brief": "扫频状态：0 空闲 / 1 预滚 / 2 采集中 / 3 完成（结果可读）/ 4 中止"
+    },
+    {
+      "name": "telemetry.scope_freq",
+      "type": "float",
+      "access": "r",
+      "get": "scope_freq_actual()",
+      "unit": "Hz",
+      "brief": "本次正弦的实际频率（量化后）"
+    },
+    {
+      "name": "telemetry.scope_cmd_amp",
+      "type": "float",
+      "access": "r",
+      "get": "scope_cmd_amplitude()",
+      "unit": "A",
+      "brief": "参考的基波峰值（= scope.amp，解析值）；是否真被 i_max 削掉看 telemetry.scope_clip"
+    },
+    {
+      "name": "telemetry.scope_fb_amp",
+      "type": "float",
+      "access": "r",
+      "get": "scope_fb_amplitude()",
+      "unit": "A",
+      "brief": "实测电流的基波峰值"
+    },
+    {
+      "name": "telemetry.scope_gain_db",
+      "type": "float",
+      "access": "r",
+      "get": "scope_gain_db()",
+      "unit": "dB",
+      "brief": "闭环增益 20log10(scope_fb_amp/scope_cmd_amp)；-3 dB 点就是常说的闭环带宽"
+    },
+    {
+      "name": "telemetry.scope_phase",
+      "type": "float",
+      "access": "r",
+      "get": "scope_phase()",
+      "unit": "deg",
+      "brief": "闭环相移（实测 − 参考），负值是滞后。反算开环 L=T/(1−T) 后才知道穿越频率和相位裕度"
+    },
+    {
+      "name": "telemetry.scope_clip",
+      "type": "uint8",
+      "access": "r",
+      "get": "scope_clip()",
+      "brief": "1 = 本次激励的参考被 commutate() 的 i_max 削过（幅值/偏置超过当前电流上限），该点作废"
+    },
+    {
+      "name": "telemetry.scope_dc",
+      "type": "float",
+      "access": "r",
+      "get": "scope_dc()",
+      "unit": "A",
+      "brief": "实测电流的直流分量（正弦模式）或阶跃前的基线（阶跃模式）"
+    },
+    {
+      "name": "telemetry.scope_noise",
+      "type": "float",
+      "access": "r",
+      "get": "scope_noise()",
+      "unit": "A",
+      "brief": "去掉直流和基波后的残差 RMS：纹波混叠、噪声、非线性都在这里。突然变大说明该频点已经不可信"
+    },
+    {
+      "name": "telemetry.scope_motion",
+      "type": "float",
+      "access": "r",
+      "get": "scope_motion()",
+      "unit": "deg",
+      "brief": "捕获窗内转子电角度行程（开环累加）。q 轴扫频时它必须很小：大了就是齿隙/背隙在动，这次测量无效"
+    },
+    {
+      "name": "telemetry.scope_peak",
+      "type": "float",
+      "access": "r",
+      "get": "scope_peak()",
+      "unit": "A",
+      "brief": "阶跃响应的峰值（实测电流）"
+    },
+    {
+      "name": "telemetry.scope_overshoot",
+      "type": "float",
+      "access": "r",
+      "get": "scope_overshoot()",
+      "unit": "%",
+      "brief": "阶跃超调（相对阶跃幅度，取实测稳态值）"
+    },
+    {
+      "name": "telemetry.scope_settle",
+      "type": "float",
+      "access": "r",
+      "get": "scope_settle()",
+      "unit": "s",
+      "brief": "阶跃进入 ±2% 带的时间（在 0.8 ms 箱式平均上判、要求连续保持 1 ms）；-1 表示捕获窗内没稳定"
+    },
+    {
+      "name": "telemetry.scope_t90",
+      "type": "float",
+      "access": "r",
+      "get": "scope_t90()",
+      "unit": "s",
+      "brief": "阶跃的 10%→90% 上升时间；-1 表示没找到（幅度太小或已经发散）"
+    },
+    {
+      "name": "telemetry.overload_state",
+      "type": "uint8",
+      "access": "r",
+      "get": "overload_state()",
+      "brief": "过载状态位：bit0 ACTIVE、bit1 WARN、bit2 FOLD、bit3 TRIP、bit4 INVALID（输入非有限，q 冻结）"
+    },
+    {
+      "name": "telemetry.overload_h",
+      "type": "float",
+      "access": "r",
+      "get": "overload_h()",
+      "unit": "",
+      "brief": "热容量占用率 h=q/I_c²（0..1，×100 = %）。未配置 overload_current 时为 0；保护关闭时仍报告真实热状态（q 一直在冷却，不会因为关开关而清零）"
+    },
+    {
+      "name": "telemetry.overload_cap",
+      "type": "float",
+      "access": "r",
+      "get": "overload_cap()",
+      "unit": "A",
+      "brief": "热 fold-back 后的电流上限（A）；关闭/未预警时 = 当前标称上限（config.i_max 经温度/转矩限幅后）"
+    },
+    {
       "name": "timing.isr_period",
       "type": "uint32",
       "access": "r",
@@ -2478,6 +2678,28 @@
       "call": "cogging_reset(&controller);"
     },
     {
+      "name": "action.scope_start",
+      "type": "void",
+      "access": "w",
+      "require": "controller.gate_drive_enabled",
+      "call": "scope_start(&controller);",
+      "brief": "开始一次捕获（阶跃约 24 ms，正弦约 64 ms）。必须在电机模式；完成后 telemetry.scope_state=3，被中止=4（原因见 scope.err，未暴露）"
+    },
+    {
+      "name": "action.scope_stop",
+      "type": "void",
+      "access": "w",
+      "call": "scope_stop();",
+      "brief": "中止/复位扫频（停止注入，清零结果状态）。离开电机模式时 scope_poll 也会自动中止"
+    },
+    {
+      "name": "action.scope_dump",
+      "type": "void",
+      "access": "w",
+      "call": "scope_request_dump();",
+      "brief": "把阶跃捕获的 1024×4 通道（cmd/fb/v/theta，int16 十六进制）从 USB CDC 打出来；只在 scope.wave=1 且 scope_state=3 时有效，会阻塞主循环几百毫秒"
+    },
+    {
       "name": "internal.encoder_lut",
       "type": "blob",
       "hidden": true,
@@ -2544,138 +2766,6 @@
       "max": 5000.0,
       "unit": "Hz",
       "brief": "正弦频率（Hz）。内部量化到 40 kHz/2048 = 19.53125 Hz 的整数倍以保证整数周期（实测到 4 kHz 仍然整数周期），实际值读 telemetry.scope_freq"
-    },
-    {
-      "name": "action.scope_start",
-      "type": "void",
-      "access": "w",
-      "require": "controller.gate_drive_enabled",
-      "call": "scope_start(&controller);",
-      "brief": "开始一次捕获（阶跃约 24 ms，正弦约 64 ms）。必须在电机模式；完成后 telemetry.scope_state=3，被中止=4（原因见 scope.err，未暴露）"
-    },
-    {
-      "name": "action.scope_stop",
-      "type": "void",
-      "access": "w",
-      "call": "scope_stop();",
-      "brief": "中止/复位扫频（停止注入，清零结果状态）。离开电机模式时 scope_poll 也会自动中止"
-    },
-    {
-      "name": "action.scope_dump",
-      "type": "void",
-      "access": "w",
-      "call": "scope_request_dump();",
-      "brief": "把阶跃捕获的 1024×4 通道（cmd/fb/v/theta，int16 十六进制）从 USB CDC 打出来；只在 scope.wave=1 且 scope_state=3 时有效，会阻塞主循环几百毫秒"
-    },
-    {
-      "name": "telemetry.scope_state",
-      "type": "uint8",
-      "access": "r",
-      "get": "scope_state()",
-      "brief": "扫频状态：0 空闲 / 1 预滚 / 2 采集中 / 3 完成（结果可读）/ 4 中止"
-    },
-    {
-      "name": "telemetry.scope_freq",
-      "type": "float",
-      "access": "r",
-      "get": "scope_freq_actual()",
-      "unit": "Hz",
-      "brief": "本次正弦的实际频率（量化后）"
-    },
-    {
-      "name": "telemetry.scope_cmd_amp",
-      "type": "float",
-      "access": "r",
-      "get": "scope_cmd_amplitude()",
-      "unit": "A",
-      "brief": "参考的基波峰值（= scope.amp，解析值）；是否真被 i_max 削掉看 telemetry.scope_clip"
-    },
-    {
-      "name": "telemetry.scope_fb_amp",
-      "type": "float",
-      "access": "r",
-      "get": "scope_fb_amplitude()",
-      "unit": "A",
-      "brief": "实测电流的基波峰值"
-    },
-    {
-      "name": "telemetry.scope_gain_db",
-      "type": "float",
-      "access": "r",
-      "get": "scope_gain_db()",
-      "unit": "dB",
-      "brief": "闭环增益 20log10(scope_fb_amp/scope_cmd_amp)；-3 dB 点就是常说的闭环带宽"
-    },
-    {
-      "name": "telemetry.scope_phase",
-      "type": "float",
-      "access": "r",
-      "get": "scope_phase()",
-      "unit": "deg",
-      "brief": "闭环相移（实测 − 参考），负值是滞后。反算开环 L=T/(1−T) 后才知道穿越频率和相位裕度"
-    },
-    {
-      "name": "telemetry.scope_clip",
-      "type": "uint8",
-      "access": "r",
-      "get": "scope_clip()",
-      "brief": "1 = 本次激励的参考被 commutate() 的 i_max 削过（幅值/偏置超过当前电流上限），该点作废"
-    },
-    {
-      "name": "telemetry.scope_dc",
-      "type": "float",
-      "access": "r",
-      "get": "scope_dc()",
-      "unit": "A",
-      "brief": "实测电流的直流分量（正弦模式）或阶跃前的基线（阶跃模式）"
-    },
-    {
-      "name": "telemetry.scope_noise",
-      "type": "float",
-      "access": "r",
-      "get": "scope_noise()",
-      "unit": "A",
-      "brief": "去掉直流和基波后的残差 RMS：纹波混叠、噪声、非线性都在这里。突然变大说明该频点已经不可信"
-    },
-    {
-      "name": "telemetry.scope_motion",
-      "type": "float",
-      "access": "r",
-      "get": "scope_motion()",
-      "unit": "deg",
-      "brief": "捕获窗内转子电角度行程（开环累加）。q 轴扫频时它必须很小：大了就是齿隙/背隙在动，这次测量无效"
-    },
-    {
-      "name": "telemetry.scope_peak",
-      "type": "float",
-      "access": "r",
-      "get": "scope_peak()",
-      "unit": "A",
-      "brief": "阶跃响应的峰值（实测电流）"
-    },
-    {
-      "name": "telemetry.scope_overshoot",
-      "type": "float",
-      "access": "r",
-      "get": "scope_overshoot()",
-      "unit": "%",
-      "brief": "阶跃超调（相对阶跃幅度，取实测稳态值）"
-    },
-    {
-      "name": "telemetry.scope_settle",
-      "type": "float",
-      "access": "r",
-      "get": "scope_settle()",
-      "unit": "s",
-      "brief": "阶跃进入 ±2% 带的时间（在 0.8 ms 箱式平均上判、要求连续保持 1 ms）；-1 表示捕获窗内没稳定"
-    },
-    {
-      "name": "telemetry.scope_t90",
-      "type": "float",
-      "access": "r",
-      "get": "scope_t90()",
-      "unit": "s",
-      "brief": "阶跃的 10%→90% 上升时间；-1 表示没找到（幅度太小或已经发散）"
     },
     {
       "name": "scope.decim",

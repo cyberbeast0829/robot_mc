@@ -480,6 +480,11 @@
               <FilePath>..\Core\Src\stall.c</FilePath>
             </File>
             <File>
+              <FileName>overload.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\overload.c</FilePath>
+            </File>
+            <File>
               <FileName>motion.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\Core\Src\motion.c</FilePath>

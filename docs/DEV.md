@@ -325,8 +325,8 @@ CYBERBEAST CAN（1 Mbit Classic）轮询 `telemetry.position` 共 **478 次，0 
 
 ## 保护与限幅
 
-四类限制，全部由 `config.*` 参数控制，**默认行为与改动前一致**（温度保护默认关，
-OV 阈值仍是 67 V，UV / 母线电流 / 转矩上限默认关）：
+几类限制，全部由 `config.*` 参数控制，**默认行为与改动前一致**（温度保护默认关，
+OV 阈值仍是 67 V，UV / 母线电流 / 转矩上限 / 过载热模型默认关）：
 
 | 参数 | 默认 | 作用点 | 行为 |
 |---|---|---|---|
@@ -336,6 +336,7 @@ OV 阈值仍是 67 V，UV / 母线电流 / 转矩上限默认关）：
 | `config.torque_lim` | 0 = 关 | `commutate()` | **输出端** N·m，换算 `i_q_lim = torque_lim/(KT·GR)` 后并入电流上限。与 `command.t_ff`/`telemetry.torque` 同量纲 |
 | `config.fet_temp_en` / `_lo` / `_hi` | 关 / 75 / 95 °C | `commutate()` + `check_faults()` | 在 `[lo, hi]` 间线性降流（到 `hi` 时电流上限为 0），超过 `hi + 5 °C` 锁 `FAULT_FET_OT`（与 ODrive 的 `do_checks()` 一致，避免在阈值上抖动） |
 | `config.mot_temp_en` / `_lo` / `_hi` | 关 / 75 / 95 °C | 同上 | 同上，锁 `FAULT_MOT_OT` |
+| `config.overload_*` | 关 / `I_c`=0 / τ=30 s | `commutate()` + `run_fsm_slow()` | 绕组 I²t 热模型：`h≥warn` 预警、`h≥1` 锁 `FAULT_OVERLOAD`，可选 fold-back。详见下面“过载保护” |
 
 新增故障位：`FAULT_UV (1<<4)`、`FAULT_FET_OT (1<<5)`、`FAULT_MOT_OT (1<<6)`。
 CYBERBEAST 侧 `FAULT_UV` 与 `FAULT_OV` 都映射 `CB_ERR_VOLTAGE`；过温没有专用错误码，
@@ -491,6 +492,144 @@ type 3/5。台架步骤：
 被夹住但能在背隙内跟住 0.4~0.5 rad/s（电流只有 ~1.2 A，远低于 0.85·12 A 的 G3
 门限），所以结论是"未饱和时不会误报"；整机装配后再跑一次
 `stall_test.py --channel COMx verify` 更稳妥。
+
+### 过载保护（I²t 热模型，`FAULT_OVERLOAD`）
+
+瞬时过流（`1.5×I_MAX`）与 NTC 之间有一段盲区：电流持续高于绕组连续额定、又低于瞬时
+跳闸值时，只有机壳/散热器 NTC 能兜底；而 NTC 的时间常数是**分钟级**，绕组热斑是
+**秒级**，电机没有 NTC 时则完全没有绕组保护。本功能用一阶热复现补这一段。
+
+纯数学在 `Core/Inc/overload_law.h`（host 测 `tools/test_overload_law.c`），主循环在
+`Core/Src/overload.c`：
+
+```
+C_th·dΔT/dt = 1.5·I²·R_phase − ΔT/R_th
+τ = R_th·C_th,   q = ΔT/(1.5·R_phase·R_th)   [A²]
+τ·dq/dt = I² − q
+h = q/I_c²,      I_c = config.overload_current
+```
+
+`I_c` 是稳态达到额定温升的电流（连续/热极限电流）。`h ≥ overload_warn` 只预警，
+`h ≥ 1` 锁 `FAULT_OVERLOAD`。冷态恒流跳闸时间：
+
+```
+t = τ·ln( S/(S−1) ),   S = (I/I_c)²
+```
+
+`I = I_c` 时 t→∞（连续额定值可长期运行）；1.5×→0.588τ、2×→0.288τ、3×→0.118τ。
+热态由 q 自动处理（先跑过一段再加大电流会提前跳，与 IEC 60255-149 的热态公式一致）。
+
+**为什么不用纯 `∫(I²−I_c²)dt` 累加器**：它在 `I=I_c` 时不冷却，停机后必须另定义衰减，
+热态/冷态曲线不自然。一阶模型自带指数冷却（I=0 时 q 以 τ 衰减到 0），只有一个时间常数
+参数，与 iCub 2FOC 的漏积分变体等价，形式与 IEC 60255-149 热复现一致。
+
+**电流信号**：`|I| = sqrt(i_d_filt²+i_q_filt²)`，即**峰值相电流幅值**（幅值不变 dq 变换；
+与 `config.i_max`、`telemetry.i_q` 同一量纲，数据手册的 RMS 值要 ×√2 才能填进
+`overload_current`）。MTPA/弱磁会把电流分到 Id；38 Hz 滤波去掉 PWM 纹波（ADC 在 PWM
+峰值采样，直接平方会高估发热）。该信号不进入任何控制路径。
+
+**布防/更新**：`run_fsm_slow()` 里紧跟 `stall_poll()`，按控制拍数节流到 ~1 kHz；`dt` 由
+`loop_count` 差算出并钳到 ≤0.1 s。只要 `overload_current` / `overload_tau` 有效就积分
+（总开关关着也继续冷却，重新打开时热状态是真实的）；跳闸只在 `gate_drive_enabled` 时
+锁存（与 OC 一致）。q 在 `MOTOR_MODE` 之外继续冷却，离开电机模式、`zero_commands()`、
+`reset_foc()` **都不清 q**；上电 q=0（冷态）。⚠ 清故障（`action.idle_mode`）也不复位 q：
+h 仍 ≥1 时再次进入电机模式会立刻再跳，先等 `telemetry.overload_h` 降下来。
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `config.overload_enable` | 0 = 关 | 总开关；还要 `overload_current>0` 才真正动作 |
+| `config.overload_current` | 0 = 未配置 | 热极限电流 `I_c`（A），取数据手册连续电流的 0.8~1.0 倍 |
+| `config.overload_tau` | 30 s | 绕组热时间常数 τ；典型小型伺服热斑 5~60 s，τ 越小越保守 |
+| `config.overload_cool_tau` | 0 = 沿用 τ | 停机（I<5% I_c）冷却时间常数；机壳散热更慢时可设大 |
+| `config.overload_warn` | 0.8 | 预警阈值（热容量比例），带 5% 回差 |
+| `config.overload_foldback` | 0 = 关 | h=1 时的电流上限 / `I_c`；0 = 只预警+跳闸 |
+
+遥测：`telemetry.overload_state`（bit0 ACTIVE / bit1 WARN / bit2 FOLD / bit3 TRIP /
+bit4 INVALID）、`telemetry.overload_h`（0..1，×100 = %；**关掉总开关也报告真实热状态**，
+只有 `overload_current=0` 时才是 0）、`telemetry.overload_cap`（A，关闭时 = 标称上限）。
+新增 6 条持久化记录后 TLV 载荷为 3896/4096 B（余量 200 B ≈ 12 个 float），见“配置持久化”。
+
+**fold-back（可选）**：`overload_foldback > 0` 时，h 从 `overload_warn` 到 1，把电流上限
+从 `controller.i_lim_base`（温度/转矩限幅后的**标称**上限，`commutate()` 每拍写在热
+fold-back 之前）线性压到 `overload_foldback·I_c`。ISR 只多一个比较；**不能用 `i_max`
+做插值起点**——它已经含上一拍的 fold-back，会形成逐拍收缩的棘轮。默认 0：只预警+跳闸，
+避免机器人关节静默掉力。降流只改电流上限（权限），与温度降流同位置，不改变任何环路增益。
+
+**上报**：`FAULT_OVERLOAD (1<<8)` 与现有故障一致，回菜单/`action.idle_mode` 清除；
+WARN 上升沿串口/USB 打印一次；`FAULT_MODE` 报告带跳闸时的 `|I|`、h、`I_c`、τ；
+CYBERBEAST 归 `CB_ERR_MULTIPLE`（与过温同组），心跳 `err_flags` 加 MOTOR 位，
+`QUERY_ERROR` type 0/5 带出。不新增 CAN 帧/字段。
+
+**timing / 带宽**：热模型全部在主循环（~1 kHz），不进 40 kHz 中断；ISR 只多
+`i_lim_base = i_lim`（一次存）和 `i_overload_cap < i_lim`（一次比较）。不新增滤波器，
+fold-back 是秒级电流上限变化，不改变电流环/速度环/位置环的增益、相位或穿越频率。
+
+**整定**：
+
+1. `action.tune_gains` / 标定完成后，先定 `overload_current`。⚠ 它是**峰值相电流幅值**
+   （`|I| = sqrt(i_d²+i_q²)`，与 `config.i_max`、`telemetry.i_q` 同一量纲），而电机
+   数据手册的连续电流是 **RMS**：`I_c = √2 · I_rms,cont × (0.8~1.0)`，因子 0.8~1.0 覆盖
+   R(T) 未补偿（100 °C 铜阻比 25 °C 高约 30%）。例：连续 4 A RMS → `I_c ≈ 4.5~5.7 A`。
+   把 RMS 值直接填进来会让跳闸点低 √2 倍（跑在 71% 额定电流就跳）。
+2. `overload_tau` 优先用数据手册的热时间常数；没有就测：1.2×I_c 从冷态跑，记录电机 NTC
+   的温升，拟合 `ΔT(t)=ΔT_ss(1−e^{−t/τ_case})`，绕组 τ 通常取 `0.1~0.5×τ_case`；
+3. 先只开 `overload_enable`（`overload_foldback=0`），跑真实工况观察
+   `telemetry.overload_h` 和 WARN，确认峰值/持续负载的余量；
+4. 台架用小 `I_c`/τ 验证跳闸时间与 `τ·ln(S/(S−1))` 一致，再改成真实值；
+5. 需要自动降流再打开 `overload_foldback`（例如 0.9），确认不振荡、不误跳。
+
+**误报与限制**：
+
+- 重力保持/MIT `v_des=0` 时大电流零速是**真实发热**，不是误报；要长期保持就得把
+  `I_c` 配到保持电流以上（或加机械制动）。
+- 高速时铁损/纹波不在 `1.5I²R` 里，实际发热更高；NTC 仍是兜底。
+- 热态断电重启按冷态处理（RAM 热记忆）；建议 `mot_temp_en` 保持开启作为兜底。
+- 与堵转保护独立：堵转看“该动没动”，过载看“热积分”；两者可同时开启。
+- 参数配错（`I_c`/τ 太小）会误跳；默认关闭 + 先看 WARN 遥测是最稳的调试路径。
+
+### 台架验证（2026-12-08，MZW55 / GR 9 / 24 V / 输出轴锁死 / Keil 1.1.2，CANable slcan 1 Mbit/s）
+
+工具 `tools/overload_test.py`（`--poll` 控制遥测抽样，`observe` 为不跳闸观察，`trip`/`foldback` 会临时改参数并在退出时恢复；
+`--max-travel` 是相对进电机模式时位置的行程保护，超限立即中止）。
+**全部从冷态开始**（脚本进电机模式前等 `h<0.1`，否则测到的是热态跳闸时间）。
+
+| 用例 | 参数（临时） | 实测 | 理论 / 判据 |
+|---|---|---|---|
+| 观察（不跳闸） | `I_c`=2 A、τ=5 s、限流 1.5 A、8 s | h 0→**0.422**，`state=1`，`fault=0` | `0.5625·(1−e^−1.6)`=0.449（`i_q` 均值 1.43 A 而非 1.5） |
+| 跳闸 #1 | `I_c`=1 A、τ=5 s、限流 1.5 A | **3.080 s** | 3.00 s（起始 h=0.092、`i_q`≈1.45）；**+2.5%** |
+| 跳闸 #2 | `I_c`=1 A、τ=5 s、限流 2.0 A | **1.483 s** | 1.41 s（h0=0.085、`i_q`≈1.95）；**+5%** |
+| 反时限比值 | 同上两跳 | **2.08×** | 2.13× |
+| 冷却 | 跳闸后停机 | h 0.993→0.665 用 **2.0 s** | τ=2/ln(0.993/0.665)=**5.0 s** |
+| 热记忆 | 上一轮 h=0.42（`I_c`=2）→ 下一轮 `I_c`=1 | 一开门极 **<1 ms** 即锁 `FAULT_OVERLOAD` | q 跨进程/跨模式保留，h=q/I_c² 随新参数换算 |
+| fold-back | `I_c`=1.5 A、τ=5 s、`i_max`=2 A、限流 2 A、`foldback`=0.9、20 s | `state=7`(ACTIVE\|WARN\|FOLD)，cap 2.00→**1.52 A**，h 平台 **0.947**，20 s 不跳 | h≈0.96、cap≈1.47（固定点 `(cap/I_c)²=h`） |
+| ISR timing A/B | 同工况（锁轴 CSV 1 rad/s、限流 1.5 A、6 s）、模型关 vs 开 | `total_avg` 3813 vs **3812**、`seg_fsm_max` 2821 vs **2812**、`total_max` 7200 vs 6723（噪声）、`overrun` 176 vs 92 | 差异在 run-to-run 噪声内；中断只多一次存 + 一次比较 |
+
+过程记录：
+
+- 锁轴 + 2 A 时 `i_q` 能稳定顶到帧限流，`telemetry.overload_h` 单调上升、TRIP 后门极立刻关断
+  （`i_q→0`、`h` 峰值 ~1.0 后开始冷却），`FAULT_OVERLOAD` 需要 `action.idle_mode` 清除。
+- **`telemetry.overload_h` 在总开关关闭时曾恒为 0**，把真实热状态藏起来（第二次 `trip` 一开门极
+  就跳，一开始误判成"进不了电机模式"）。现已改成"只要配了 `overload_current` 就报告真实 h"，
+  关开关只抑制 WARN/FOLD/TRIP 动作；`tools/overload_test.py` 的 `wait_cool` 依赖这一点。
+- `i_lim_base` 实测 10.45 A（`config.torque_lim`=3 N·m 先于 `i_max`=12 A 生效）——fold-back 的
+  插值起点是它，所以只给 CAN 帧内限流时压不下来；`foldback` 用例会临时把 `config.i_max` 调到
+  与帧限流同量级。
+- ⚠ 尚未做：自由关节（松开夹具）的 `verify` 不误报回归、重力保持、dither/齿槽补偿、标定/扫频期间
+  的不误报，以及 NTC 降流与热限流的叠加。装整机后再跑。
+
+#### 自由关节（松开夹具，2026-12-08 复测）
+
+夹具松开后（±0.45 rad 行程保护）重做两项：
+
+| 用例 | 参数（临时） | 实测 | 判据 |
+|---|---|---|---|
+| `verify` 正常往返 | `I_c`=6 A、τ=30 s、限流 4 A、±0.25 rad/s × 1.5 s × 4 段 | 位置 +7.800→+8.024→+7.799（Δ+0.114 rad），`i_q` ±1.2 A，h 0.021→**0.022**，`state=1`，`fault=0` | 正常运动不布防/不跳闸 |
+| NTC 降流 × 热限流叠加 | `i_max`=3 A；MOS 不动，电机 NTC `[29,41]` → 基准 2.50 A；`I_c`=1.8 A、τ=5 s、`warn`=0.01、`foldback`=0.6 | ① NTC 关、foldback 关：cap=**3.00**；② 开 NTC：cap=**2.50**（=3×10/12）；③ 再开 foldback：cap 从 2.28 随 h 0.17→0.26 **降到 2.09**，`state=7`，`fault=0` | 两项不是各算各的：热限流从**已降流后的**基准插值（min），不是从 12 A |
+
+- 叠加用例里 cap 起点 2.28 而不是 2.50，是因为上一轮 `verify` 留下的 q（`I_c`=6 时 h=0.022）在新
+  `I_c`=1.8 下换算成 h≈0.17 —— 又一次验证热记忆按 `q/I_c²` 自适应换算。
+- 全部参数在脚本退出时恢复（`i_max`=12、`mot_temp_en`=true、`lo/hi`=75/95、overload 关）。
+- ⚠ 仍待整机验证：重力保持、dither/齿槽补偿、标定/扫频期间的不误报（需要真实负载与行程）。
 
 ## 电流环增益（k / ki 由标定的 R/L 推导）
 `current_loop_retune()`（`foc.c`）按**标定出来**的 `config.r_phase` / `config.l_d` /

@@ -121,6 +121,12 @@ const prefs_entry_t prefs_entries[] = {
 	{304, PREFS_T_F32, 4, (void *)&(STALL_ERR_FRAC)},
 	{305, PREFS_T_F32, 4, (void *)&(STALL_ERR_MIN)},
 	{306, PREFS_T_F32, 4, (void *)&(STALL_I_FRAC)},
+	{309, PREFS_T_BOOL, 1, (void *)&(OVERLOAD_EN)},
+	{310, PREFS_T_F32, 4, (void *)&(OVERLOAD_CURRENT)},
+	{311, PREFS_T_F32, 4, (void *)&(OVERLOAD_TAU)},
+	{312, PREFS_T_F32, 4, (void *)&(OVERLOAD_COOL_TAU)},
+	{313, PREFS_T_F32, 4, (void *)&(OVERLOAD_WARN)},
+	{314, PREFS_T_F32, 4, (void *)&(OVERLOAD_FOLDBACK)},
 };
 const unsigned prefs_entry_count = sizeof(prefs_entries) / sizeof(prefs_entries[0]);
 
@@ -236,6 +242,12 @@ void config_apply_defaults(void){
 	STALL_ERR_FRAC = 0.5f;
 	STALL_ERR_MIN = 0.15f;
 	STALL_I_FRAC = 0.85f;
+	OVERLOAD_EN = 0;
+	OVERLOAD_CURRENT = 0.0f;
+	OVERLOAD_TAU = 30.0f;
+	OVERLOAD_COOL_TAU = 0.0f;
+	OVERLOAD_WARN = 0.8f;
+	OVERLOAD_FOLDBACK = 0.0f;
 }
 
 void config_apply_limits(void){
@@ -476,4 +488,20 @@ void config_apply_limits(void){
 	if(!isfinite(STALL_I_FRAC)){STALL_I_FRAC = 0.85f;}
 	if(STALL_I_FRAC < 0.0f){STALL_I_FRAC = 0.0f;}
 	if(STALL_I_FRAC > 1.0f){STALL_I_FRAC = 1.0f;}
+	if(OVERLOAD_EN > 1){OVERLOAD_EN = 1;}
+	if(!isfinite(OVERLOAD_CURRENT)){OVERLOAD_CURRENT = 0.0f;}
+	if(OVERLOAD_CURRENT < 0.0f){OVERLOAD_CURRENT = 0.0f;}
+	if(OVERLOAD_CURRENT > 40.0f){OVERLOAD_CURRENT = 40.0f;}
+	if(!isfinite(OVERLOAD_TAU)){OVERLOAD_TAU = 30.0f;}
+	if(OVERLOAD_TAU < 0.0f){OVERLOAD_TAU = 0.0f;}
+	if(OVERLOAD_TAU > 3600.0f){OVERLOAD_TAU = 3600.0f;}
+	if(!isfinite(OVERLOAD_COOL_TAU)){OVERLOAD_COOL_TAU = 0.0f;}
+	if(OVERLOAD_COOL_TAU < 0.0f){OVERLOAD_COOL_TAU = 0.0f;}
+	if(OVERLOAD_COOL_TAU > 3600.0f){OVERLOAD_COOL_TAU = 3600.0f;}
+	if(!isfinite(OVERLOAD_WARN)){OVERLOAD_WARN = 0.8f;}
+	if(OVERLOAD_WARN < 0.0f){OVERLOAD_WARN = 0.0f;}
+	if(OVERLOAD_WARN > 1.0f){OVERLOAD_WARN = 1.0f;}
+	if(!isfinite(OVERLOAD_FOLDBACK)){OVERLOAD_FOLDBACK = 0.0f;}
+	if(OVERLOAD_FOLDBACK < 0.0f){OVERLOAD_FOLDBACK = 0.0f;}
+	if(OVERLOAD_FOLDBACK > 1.0f){OVERLOAD_FOLDBACK = 1.0f;}
 }

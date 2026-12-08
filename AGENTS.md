@@ -441,7 +441,8 @@ Invariants carried from upstream — keep them:
   （USB 单独供电时 `v_bus=0`，否则一上电就锁故障把人挡在菜单外）；
   `FAULT_FET_OT`/`FAULT_MOT_OT` 在 `hi + 5 °C` 时锁存（与 ODrive 的 `do_checks()` 一致）。
 - `commutate()` 每拍算一次电流上限：`I_MAX` × 温度降流（`[lo,hi]` 线性）× 
-  `config.torque_lim/(KT·GR)`，再按估算母线电流 `config.i_dc_max` 回压指令。
+  `config.torque_lim/(KT·GR)`，再按估算母线电流 `config.i_dc_max` 回压指令；
+  最后与主循环算好的过载热 fold-back 取 min（见下一条）。
   温度保护关闭时**完全不影响** `I_MAX`。
 - **堵转/卡死保护**（`config.stall_enable`，默认关）：判据在 `Core/Inc/stall_law.h`，
   主循环 `Core/Src/stall.c:stall_poll()`，**不进 40 kHz 中断**。三与门：
@@ -451,6 +452,12 @@ Invariants carried from upstream — keep them:
   TORQUE/CURRENT 帧固件每帧把 `v_des` 清 0、**覆盖不到**；`pos_hold`、惯量/齿槽
   标定、scope 注入期间不布防。它补的是 `FAULT_POS` 在“顶速追赶时被堵”的盲区，
   **不要改 `FAULT_POS` 的语义**（未饱和才判定）。
+- **绕组过载保护**（I²t 热模型，`config.overload_enable`，默认关）：判据在
+  `Core/Inc/overload_law.h`（`τ·dq/dt = I²−q`，`h=q/I_c²`，`I_c=config.overload_current`），
+  主循环 `Core/Src/overload.c:overload_poll()`，**不进 40 kHz 中断**；`h≥1` 锁
+  `FAULT_OVERLOAD (1<<8)`。`commutate()` 只在 `i_lim_base`（温度/转矩限幅后的标称上限）
+  之后加一次 fold-back 比较；**不要拿 `i_max` 当插值起点**（它已含上一拍的 fold-back，
+  会逐拍收缩）。NTC 硬保护保持独立，两者取 min。
 - **NTC 温度在主循环算**（`update_thermistors()`，从 `run_fsm_slow()` 第一件事调用），
   不在 40 kHz 中断里算；`dt` 由 `controller.loop_count` 的差得出（主循环没有固定周期）。
   换算照搬 ODrive `ThermistorCurrentLimiter` 的四阶多项式 + 两级 0.1 s 低通，
