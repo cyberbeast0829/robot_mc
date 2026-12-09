@@ -2581,8 +2581,8 @@ bootloader 契约（bootloader 是独立仓库 OpenBootloader 的固件，App �
   SYNC → 按镜像擦页 → 写 → 回读校验 → GO → 重新连 App 核对版本/`prefs_loaded`）：
 
   ```
-  rmc --channel COM7 flash build/mit_h473.bin
-  rmc --channel COM7 flash build/mit_h473.bin --no-enter --wait 30   # 已在 bootloader / 变砖恢复
+  rmc --channel COM7 flash build/robot_mc.bin
+  rmc --channel COM7 flash build/robot_mc.bin --no-enter --wait 30   # 已在 bootloader / 变砖恢复
   ```
 
   低层工具 `tools/blcan.py`（python-can；`pip install python-can pyserial`，
@@ -2591,12 +2591,12 @@ bootloader 契约（bootloader 是独立仓库 OpenBootloader 的固件，App �
 
   ```
   python tools/blcan.py --channel COM7 sync
-  python tools/blcan.py --channel COM7 upgrade --firmware build/mit_h473.bin --erase auto \
+  python tools/blcan.py --channel COM7 upgrade --firmware build/robot_mc.bin --erase auto \
           --addr 0x08008000 --chunk-size 256 --verify --go-addr 0x08008000
   ```
 
   `--erase auto` 只擦镜像覆盖的页（从 app 页开始），**不要**用 `--erase mass`。
-  `build/mit_h473.bin` 是从 `0x08008000` 开始的原样镜像（`objcopy -O binary`），
+  `build/robot_mc.bin` 是从 `0x08008000` 开始的原样镜像（`objcopy -O binary`），
   所以 `--addr` 必须是 `0x08008000`（`.hex` 自带地址，可省）；`--go-addr` 让
   bootloader 直接跳转、不再复位。用法与故障排查见
   [`tools/blcan_使用说明.md`](../tools/blcan_使用说明.md)。

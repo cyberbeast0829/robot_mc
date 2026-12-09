@@ -1058,13 +1058,13 @@ CAN 把新的 app 镜像写进去。本固件**没有** USB/串口升级通道�
 
 ```bash
 # CANable 在 COM3（--interface pcan / socketcan 同理）
-rmc --channel COM3 flash build/mit_h473.bin
+rmc --channel COM3 flash build/robot_mc.bin
 
 # Keil 产物自带地址，不用 --addr
-rmc --channel COM3 flash Keil/Objects/mit_h473.hex
+rmc --channel COM3 flash Keil/Objects/robot_mc.hex
 
 # 设备已经在 bootloader 里（上次升级中断 / 串口菜单按过 'b'）
-rmc --channel COM3 flash build/mit_h473.bin --no-enter
+rmc --channel COM3 flash build/robot_mc.bin --no-enter
 ```
 
 - 工具先读一次设备信息（固件版本、`prefs_sequence`），再发
@@ -1089,7 +1089,7 @@ rmc --channel COM3 flash build/mit_h473.bin --no-enter
 - 升级完核对 `system.fw_version_*` 与 `system.prefs_loaded`，并确认 `config.*` 还在
   （见上一节）。
 - **变砖恢复**：app 区写坏也能救——bootloader 在 `0x08000000`，OTA/擦 app 都不会碰它。
-  用 `rmc --channel COM3 recover build/mit_h473.bin --wait 60`：它不连 App，只按
+  用 `rmc --channel COM3 recover build/robot_mc.bin --wait 60`：它不连 App，只按
   bootloader 的 500 kbit/s 持续发 SYNC，每 2 s 提示一次，这时给板子上电/按复位，
   抓到 bootloader 复位后 200 ms 的握手窗口就直接刷完并跳回 App。**只要 bootloader
   还在就不需要 J-Link。** 不给固件（`rmc … recover --wait 60`）则只把设备停在

@@ -75,7 +75,7 @@ m0.<TAB> 补全；输入 help() 查看用法，exit 退出。
 >>> devices()                    # 查看所有已连接设备
 >>> disconnect("m0")            # 断开后重连仍恢复 m0 名称
 >>> plot("m1.telemetry.position", window=10)
->>> flash("build/mit_h473.bin") # CAN OTA 升级（进 bootloader → 擦/写/校验 → 跳回 App）
+>>> flash("build/robot_mc.bin") # CAN OTA 升级（进 bootloader → 擦/写/校验 → 跳回 App）
 ```
 
 - shell 启动时被动发现配置 CAN 通道上的活动节点，并扫描匹配 VID/PID 的 CDC、
@@ -219,17 +219,17 @@ rmc bench --channel COM7 --enable --input-mode 5 --can-timeout 300 --save
 
 ```bash
 # 一条命令升级（App 在跑时用这个，自动进 bootloader）
-rmc --channel COM7 flash build/mit_h473.bin
+rmc --channel COM7 flash build/robot_mc.bin
 
 # 已经在 bootloader 里（上次升级中断、或从串口菜单 'b' / blcan.py 进来的）
-rmc --channel COM7 flash build/mit_h473.bin --no-enter
+rmc --channel COM7 flash build/robot_mc.bin --no-enter
 
 # Keil 产物自带地址，不用 --addr
-rmc --channel COM7 flash Keil/Objects/mit_h473.hex
+rmc --channel COM7 flash Keil/Objects/robot_mc.hex
 
 # 变砖恢复（App 起不来、连不上、或上次升级半途失败）：
 # 持续发 SYNC，等 bootloader 每次复位后 200 ms 的握手窗口，抓到就直接刷
-rmc --channel COM7 recover build/mit_h473.bin --wait 60
+rmc --channel COM7 recover build/robot_mc.bin --wait 60
 ```
 
 | 选项 | 说明 |
@@ -276,8 +276,8 @@ rmc --channel COM7 recover build/mit_h473.bin --wait 60
 交互 shell 里同样可用（会先停掉后台发现、断开设备、关掉共享总线，升级完自动恢复）：
 
 ```python
->>> flash("build/mit_h473.bin")            # App 在跑：自动进 bootloader
->>> flash("build/mit_h473.bin", enter=False, wait=60)   # 已在 bootloader / 变砖恢复
+>>> flash("build/robot_mc.bin")            # App 在跑：自动进 bootloader
+>>> flash("build/robot_mc.bin", enter=False, wait=60)   # 已在 bootloader / 变砖恢复
 ```
 
 Python 库：
@@ -285,7 +285,7 @@ Python 库：
 ```python
 from rmc import ota
 
-ota.upgrade("build/mit_h473.bin", interface="slcan", channel="COM7")  # 需已在 bootloader
+ota.upgrade("build/robot_mc.bin", interface="slcan", channel="COM7")  # 需已在 bootloader
 # 或者先让设备进 bootloader：
 from rmc import connect
 dev = connect(interface="slcan", channel="COM7")

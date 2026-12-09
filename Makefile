@@ -1,14 +1,14 @@
 ##############################################################################
 # Makefile for the N32H473CE motorcontrol firmware
 #
-# Command-line equivalent of the Keil project Keil/mit_h473.uvprojx (target
-# mit_h473, device N32H473CE, AC6).  It compiles the same sources with the same
+# Command-line equivalent of the Keil project Keil/robot_mc.uvprojx (target
+# robot_mc, device N32H473CE, AC6).  It compiles the same sources with the same
 # include paths and defines, but uses the GNU Arm Embedded Toolchain together
 # with startup_n32h473_gcc.s and N32H473CE_FLASH.ld (instead of the Keil ARMASM
 # startup and Keil/ODrive_N32.sct).
 #
 # Targets:
-#   make [all]     build build/mit_h473.elf/.hex/.bin
+#   make [all]     build build/robot_mc.elf/.hex/.bin
 #   make DEBUG=1   -Og -g3 build
 #   make size      print the section sizes
 #   make flash     program the .hex over J-Link (see the FLASH section below)
@@ -18,7 +18,7 @@
 # directory with GCC_PATH=/path/to/toolchain/bin).
 ##############################################################################
 
-TARGET    = mit_h473
+TARGET    = robot_mc
 BUILD_DIR = build
 
 DEBUG ?= 0

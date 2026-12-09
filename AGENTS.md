@@ -57,7 +57,7 @@ Two equivalent builds produce the same firmware:
   需要 `pip install pytest python-can`）。
   ⚠ The startup vector table must match the device IRQ numbering — a mismatch silently
   misroutes every ISR (keep it in sync if you ever edit it).
-- **Keil MDK (uVision)**: project `Keil/mit_h473.uvprojx`, target `mit_h473`, device
+- **Keil MDK (uVision)**: project `Keil/robot_mc.uvprojx`, target `robot_mc`, device
   `N32H473CE`, **AC6** compiler, scatter file `Keil/ODrive_N32.sct`. Include paths:
   `Core/Inc`, `Drivers/CMSIS/{core,device}`,
   `Drivers/n32h47x_48x_std_periph_driver/inc`, `Drivers/n32h47x_48x_usbfsd_driver/inc`.
@@ -72,7 +72,7 @@ Two equivalent builds produce the same firmware:
   (GNU/`arm-none-eabi-gcc`) image boots and talks CAN, but the commutation encoder reads a
   constant 0 (`telemetry.encoder_raw == 0`, `elec_angle` frozen, `lost_frames == 0`) with the
   same sources that work when flashed from Keil. Root cause **unknown / not investigated**.
-  Bench-verify with the **Keil** image (`Keil/Objects/mit_h473.axf`) until this is fixed, and
+  Bench-verify with the **Keil** image (`Keil/Objects/robot_mc.axf`) until this is fixed, and
   don't conclude "the firmware is broken" from a `make` image symptom.
 - Testing: `make check` (generated tables/docs are current) and `make hosttest`
   (`tools/test_{prefs_codec,can_cyberbeast,motion_law,stall_law,dual_gear,cogging,scope_law,endpoint_proto}.c`,
@@ -89,7 +89,7 @@ Two equivalent builds produce the same firmware:
   absolute position over USB CDC: `check|verify|powercycle|capture|zero|ratio`;
   `tools/blcan.py` drives the OpenBootloader over CAN for OTA: `sync|version|id|read|write|
   erase|go|upgrade` — usage in `tools/blcan_使用说明.md`; the integrated one-command
-  path is `rmc flash build/mit_h473.bin` (`tools/rmc/rmc/ota.py`, `make hosttest-rmc`);
+  path is `rmc flash build/robot_mc.bin` (`tools/rmc/rmc/ota.py`, `make hosttest-rmc`);
   `rmc recover <fw> --wait 60` is the no-J-Link brick recovery (continuous SYNC across a
   power cycle, then flash).
 - ⚠ **Flashing this board is unreliable at high SWD clocks** (bench, 2026-10-30): reads and
