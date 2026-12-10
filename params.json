@@ -561,7 +561,7 @@
       "require": "!controller.gate_drive_enabled",
       "set": "PPAIRS = v; comm_encoder.ppairs = v;",
       "persist": true,
-      "default": 14.0
+      "default": 11.0
     },
     {
       "name": "config.r_phase",
