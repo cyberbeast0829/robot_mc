@@ -44,6 +44,13 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.enable_mtpa` | 287 | bool | rw |  | — | 0 | 是 | MTPA（每安培最大转矩）总开关：凸极电机（Ld<Lq）在 d 轴注入负电流，用磁阻转矩换更高的每安培转矩，转矩指令保持不变。默认关；SPM 电机（凸极指数 i_max·\|Ld-Lq\|/λ < 0.02）开了也自动退化为恒等；惯量/齿槽标定期间自动跳过。收益读 telemetry.mtpa_gain |
 | `config.mtpa_id_frac` | 288 | float | rw |  | 0.0 .. 0.95 | 0.9 | 是 | MTPA 的 d 轴电流上限系数：\|Id\| <= frac·i_max，防止 Ld/Lq 填错时把 d 轴电流推大。0.9 对凸极指数 <=3 的电机都不会碰到；0 = 不做 MTPA |
 | `config.pos_error_fault` | 141 | float | rw | rad | 0.0 .. 1000.0 | 0.0 | 是 | 位置跟随误差故障阈值（输出轴）；0 = 关闭。只在位置环未被速度限幅饱和时判定，需持续 100 ms；必须小于 v_max/pos_gain 才会触发 |
+| `config.stall_enable` | 300 | bool | rw |  | — | 0 | 是 | 堵转/卡死保护总开关（CSP/CSV）。判据：\|速度指令\|>stall_v_min、速度误差>max(frac·\|v_ref\|, err_min)、实测电流幅值 \|I\|>frac·电流上限，连续 stall_time_ms 后锁存 FAULT_STALL（回菜单才清除）。默认关；MIT（v_des≠0）还要 config.stall_impedance_en，TORQUE/CURRENT 帧不带速度指令、不覆盖 |
+| `config.stall_impedance_en` | 301 | bool | rw |  | — | 0 | 是 | 把堵转保护扩展到**带速度指令**的阻抗帧（MIT 的 v_des≠0）。默认关 —— v_des=0 的 MIT 保持/重力顶住是正常工况，不该跳。⚠ TORQUE(0x03)/CURRENT(0x04) 帧本身不带运动指令（固件每帧把 v_des 清 0），所以纯力矩/电流模式**不在覆盖范围**：那里“电流顶满又不动”与“重力顶住”无法区分，只能靠 config.torque_lim 限幅 |
+| `config.stall_time_ms` | 302 | int32 | rw | ms | 0 .. 60000 | 250 | 是 | 连续满足堵转判据的时间。必须长于正常加速/突破静摩擦的时间、短于电机热时间常数；开 dither 时至少覆盖一个 dither 周期（电流用的是已滤波的 i_d/i_q，dither 被压掉） |
+| `config.stall_v_min` | 303 | float | rw | rad/s | 0.0 .. 200.0 | 0.3 | 是 | 低于此速度指令视为“保持”而不是“运动”，不布防（输出轴）。必须明显高于测速噪声：本机输出轴 σ≈0.044 rad/s |
+| `config.stall_err_frac` | 304 | float | rw |  | 0.0 .. 1.0 | 0.5 | 是 | 相对速度误差门限：\|v_ref-v_fb\| > frac·\|v_ref\| 才算“该走没走”。高速段留出正常跟随滞后 |
+| `config.stall_err_min` | 305 | float | rw | rad/s | 0.0 .. 200.0 | 0.15 | 是 | 绝对速度误差下限（输出轴），防止低速时相对门限落进测速噪声。本机 σ≈0.044 rad/s，建议 >=3σ |
+| `config.stall_i_frac` | 306 | float | rw |  | 0.0 .. 1.0 | 0.85 | 是 | 实测电流幅值 \|I\| 达到电流上限的这个比例才算“在出力”（MTPA/弱磁会把电流分到 Id，所以不用 \|i_q\|）。分母用帧内/配置的电流上限，不含温度降流（降流时不能把正常限流当成堵转） |
 | `config.pll_bandwidth` | 142 | float | rw | rad/s | 20.0 .. 5000.0 | 3000.0 | 是 | 编码器速度 PLL 带宽（速度环/位置环的反馈来源）；越大相位滞后越小、噪声越大。这是速度环真正的瓶颈：P-only 自激频率随它走（1k/2k/4k/5k → 109/157/206/224 Hz）。默认 3000（约 477 Hz）：2000 时 vel_gain 2.23 的 5 rad/s 阶跃过冲 52%，3000 降到 38% 而静止电流噪声只从 0.088 涨到 0.103 A |
 | `config.inertia` | 151 | float | rw | kg·m^2 | 0.0 .. 100.0 | 0.000996 | 是 | 输出端惯量（关节折算值）。可由 action.measure_inertia 测得（只写 RAM，不自动保存）；用于推荐增益与 pos_error_fault。0 = 未知。默认 0.000996 来自 2026-11-16 台架（GR 9、KT 0.0335）；2026-11-06 同一台架测得 0.000865~0.000967（极差 11%、σ 3.7%） |
 | `config.omega_c` | 159 | float | rw | rad/s | 50.0 .. 1200.0 | 450.0 | 是 | action.tune_gains 的目标穿越频率：决定算出来的 vel_gain / pos_gain 有多激进。受延迟限制，超过约 1000 rad/s 实际是在跟延迟赛跑，建议 300~600 起步 |
@@ -109,6 +116,12 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.cogging_method` | 238 | int32 | rw |  | 0 .. 1 | 1 | 是 | 标定方法：1 = 匀速扫描（默认，约 10 s）—— 转子匀速转一圈再反向转回来，按转子位置分箱累积速度环输出；动摩擦是常值且两向相反，平均后抵消，没有静摩擦误差。0 = 逐点停住读积分器 —— 测的是纯静态力矩，但静摩擦（本机粘滞带 ±0.15 A）会把 0.02 A 量级的齿槽信号淹没，台架实测幅值偏大 3 倍、相位差 60°，不推荐 |
 | `config.cogging_sweep_ms` | 239 | int32 | rw | ms | 500 .. 20000 | 12000 | 是 | 扫描法：一个转子机械圈走多少毫秒（默认 8000 = 0.125 圈/s，齿槽基波约 3~15 Hz，远低于速度环带宽）。台架实测：2000/4000/8000/16000 对应两遍差异 0.243/0.111/0.043/0.032 A（信号约 0.055 A）；已经加了 90 Hz 二阶低通，默认值够用。调慢更干净但更久（两圈合计约 2×该值） |
 | `config.cogging_index` | 225 | int32 | rw |  | 0 .. 1023 | 0 | 否 | 诊断游标：配合 telemetry.cogging_value 逐个读表（tools/cogging_test.py dump 用），不持久化 |
+| `config.overload_enable` | 309 | bool | rw |  | — | 0 | 是 | 绕组过载（I²t 热模型）总开关。默认关；还要设置 config.overload_current>0 才真正生效。q 是热状态（τ·dq/dt=I²−q，单位 A²），h=q/I_c²：h≥overload_warn 只预警，h≥1 锁 FAULT_OVERLOAD。可选 fold-back 见 config.overload_foldback。功率级仍由 NTC + 瞬时过流保护 |
+| `config.overload_current` | 310 | float | rw | A | 0.0 .. 40.0 | 0.0 | 是 | 热极限电流 I_c——**峰值相电流幅值**（与 config.i_max / telemetry.i_q 同量纲，不是 RMS）。稳态时它使绕组达到额定温升。数据手册的连续电流是 RMS：I_c = √2 × I_rms,连续 × (0.8~1.0)，0.8~1.0 用来覆盖 R(T) 未补偿（100 °C 铜阻比 25 °C 高约 30%）。例：连续 4 A RMS → I_c ≈ 4.5~5.7 A。0 = 不配置（模型不动作） |
+| `config.overload_tau` | 311 | float | rw | s | 0.0 .. 3600.0 | 30.0 | 是 | 绕组热时间常数 τ（s）。冷态跳闸时间 = τ·ln(S/(S−1))，S=(I/I_c)²；典型小型伺服绕组热斑 5~60 s。τ 越小越保守；0 = 关闭积分 |
+| `config.overload_cool_tau` | 312 | float | rw | s | 0.0 .. 3600.0 | 0.0 | 是 | 停机冷却时间常数（s）。0 = 沿用 overload_tau；电流低于 5% I_c 时用它（机壳/散热器冷却更慢时可设得比加热 τ 大） |
+| `config.overload_warn` | 313 | float | rw |  | 0.0 .. 1.0 | 0.8 | 是 | 热容量预警阈值（0..1，默认 0.8）：h=q/I_c² 超过它置 telemetry.overload_state 的 WARN 位并串口打印一次，不动作。带 5% 回差 |
+| `config.overload_foldback` | 314 | float | rw |  | 0.0 .. 1.0 | 0.0 | 是 | 热 fold-back：h=1 时允许的电流上限 = 该值 × overload_current（0 = 关闭，只预警+跳闸）。h 从 overload_warn 到 1 线性把电流上限从**当前标称上限**（config.i_max 经温度/转矩限幅后，即 telemetry.overload_cap 在未降流时的值）压到该值；默认 0，避免机器人关节静默掉力 |
 
 ## command：运行命令（电机模式下有效）
 
@@ -156,6 +169,8 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `telemetry.i_q_des` | 54 | float | r | A | — | — | 否 | q 轴电流给定 |
 | `telemetry.fw_int` | 55 | float | r | A | — | — | 否 | 弱磁积分量 |
 | `telemetry.fault` | 56 | uint32 | r |  | — | — | 否 | 锁存的故障位（FAULT_x） |
+| `telemetry.stall_timer` | 307 | float | r | s | — | — | 否 | 堵转判据已连续满足的时间（去抖进度）；达到 config.stall_time_ms 时锁存 FAULT_STALL |
+| `telemetry.stall_flags` | 308 | uint8 | r |  | — | — | 否 | 最近一拍堵转判据的三个与门：bit0 有运动指令、bit1 该走没走、bit2 电流接近上限 |
 | `telemetry.gate_drive` | 57 | bool | r |  | — | — | 否 | 门极是否使能 |
 | `telemetry.mode` | 58 | uint8 | r |  | — | — | 否 | 当前 FSM 状态（MENU_MODE 等） |
 | `telemetry.loop_count` | 59 | uint32 | r |  | — | — | 否 | 控制周期计数 |
@@ -239,6 +254,9 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `telemetry.scope_overshoot` | 262 | float | r | % | — | — | 否 | 阶跃超调（相对阶跃幅度，取实测稳态值） |
 | `telemetry.scope_settle` | 264 | float | r | s | — | — | 否 | 阶跃进入 ±2% 带的时间（在 0.8 ms 箱式平均上判、要求连续保持 1 ms）；-1 表示捕获窗内没稳定 |
 | `telemetry.scope_t90` | 263 | float | r | s | — | — | 否 | 阶跃的 10%→90% 上升时间；-1 表示没找到（幅度太小或已经发散） |
+| `telemetry.overload_state` | 315 | uint8 | r |  | — | — | 否 | 过载状态位：bit0 ACTIVE、bit1 WARN、bit2 FOLD、bit3 TRIP、bit4 INVALID（输入非有限，q 冻结） |
+| `telemetry.overload_h` | 316 | float | r |  | — | — | 否 | 热容量占用率 h=q/I_c²（0..1，×100 = %）。未配置 overload_current 时为 0；保护关闭时仍报告真实热状态（q 一直在冷却，不会因为关开关而清零） |
+| `telemetry.overload_cap` | 317 | float | r | A | — | — | 否 | 热 fold-back 后的电流上限（A）；关闭/未预警时 = 当前标称上限（config.i_max 经温度/转矩限幅后） |
 
 ## timing：ISR 耗时统计（只读）
 

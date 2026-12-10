@@ -17,7 +17,7 @@ N32H473CE 三相 FOC 固件。只有三份要读的文档，按"你是谁"选一
 
 | 项目 | 当前值 | 设备上怎么读 |
 |---|---|---|
-| 固件 | `1.1.0`（`UNRELEASED=1`，USB CANable/SLCAN 测试版，非正式发布） | `system.fw_version_major/minor/revision` + `system.fw_version_unreleased` |
+| 固件 | `1.1.2`（`UNRELEASED=1`，USB CANable/SLCAN 测试版，非正式发布） | `system.fw_version_major/minor/revision` + `system.fw_version_unreleased` |
 | 硬件 | `1.0.0`（CBL89） | `system.hw_version_major/minor/variant` |
 | 序列号 | 每个芯片不同 | `system.serial_number`（64 位，MCU UID） |
 | endpoint 协议 | `2` | endpoint 0 的版本探测（偏移 `0xFFFFFFFF`） |
@@ -62,14 +62,14 @@ Windows 用 Zadig 给 interface 2 装 WinUSB）。
 500 kbit/s Classic，和 App 的 CAN 配置无关）：
 
 ```bash
-rmc --channel COM3 flash build/mit_h473.bin
+rmc --channel COM3 flash build/robot_mc.bin
 ```
 
 工具会自己进 bootloader（`action.enter_bootloader_mode`）、握手、只擦镜像覆盖的页、
 分块写入、回读校验、跳回 App 并核对版本/`prefs_loaded`。已在 bootloader 里加
 `--no-enter`；连不上 App 时会自动按 bootloader 继续。
 
-**变砖恢复**（App 起不来/连不上）用 `rmc --channel COM3 recover build/mit_h473.bin
+**变砖恢复**（App 起不来/连不上）用 `rmc --channel COM3 recover build/robot_mc.bin
 --wait 60`：它只按 500 kbit/s 持续发 SYNC，提示时给板子上电/复位即可，不需要 J-Link。
 
 只要不整片擦，配置、零点、标定 LUT 全部保留。低层工具

@@ -80,6 +80,9 @@ uint8_t cogging_en_flag = 0;			// config.cogging_en：默认关（标定成功�
 uint8_t cogging_valid_flag = 0;			// config.cogging_valid：表有效（标定成功才置 1）
 uint8_t vel_sched_en_flag = 1;			// config.vel_sched_en：测速滞后大时自动降速度环带宽（默认开）
 uint8_t mtpa_en_flag = 0;				// config.enable_mtpa：默认关（SPM 电机没有收益）
+uint8_t stall_en_flag = 0;				// config.stall_enable：默认关（opt-in）
+uint8_t stall_imp_en_flag = 0;			// config.stall_impedance_en：默认关（MIT 保持是正常工况）
+uint8_t overload_en_flag = 0;			// config.overload_enable：默认关（opt-in）
 PreferenceWriter prefs;
 
 /* config.usb_proto 的开机锁存值。默认 SLCAN，config_apply_limits() 之后才更新；

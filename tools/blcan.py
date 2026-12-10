@@ -17,7 +17,7 @@ Supported interfaces:
 - 先让设备停在 bootloader 里：`python tools/mc_ep.py --usb call action.enter_bootloader_mode`
   （或串口菜单按 `b`），再跑本工具的 `sync` / `upgrade`。
 - 典型升级：
-  `python tools/blcan.py upgrade --firmware build/mit_h473.bin --erase auto`
+  `python tools/blcan.py upgrade --firmware build/robot_mc.bin --erase auto`
   `        --addr 0x08008000 --chunk-size 256 --verify --go-addr 0x08008000`
 - 详细说明与故障排查见 tools/blcan_使用说明.md；升级契约见 docs/DEV.md。
 """

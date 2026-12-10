@@ -468,6 +468,8 @@ def generate_source(endpoints, descriptor):
         '#include "cogging.h"',		# 齿槽补偿的遥测 getter（cogging_*）
         '#include "slcan.h"',		# SLCAN 桥接的状态/计数器 getter
         '#include "scope.h"',		# 电流环扫频/被动捕获的遥测 getter（scope_*）
+        '#include "stall.h"',		# 堵转保护的遥测 getter（stall_*）
+        '#include "overload.h"',	# 过载热模型的遥测 getter（overload_*）
         "",
         "const char endpoint_json[] =",
         c_string_literal(descriptor) + ";",

@@ -54,7 +54,7 @@ extern "C" {
  * 发版时只改这里 + docs/README.md 的版本矩阵 + 发布说明。 */
 #define FW_VERSION_MAJOR		1
 #define FW_VERSION_MINOR		1
-#define FW_VERSION_REVISION		1
+#define FW_VERSION_REVISION		2
 /* 1 = 非正式发布（带 -dirty / -pre 后缀的构建）；正式版必须为 0。
  * 对应 ODrive 的 fw_version_unreleased，由 system.fw_version_unreleased 上报。 */
 #define FW_VERSION_UNRELEASED	0

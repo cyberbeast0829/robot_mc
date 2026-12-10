@@ -57,7 +57,7 @@ Two equivalent builds produce the same firmware:
   需要 `pip install pytest python-can`）。
   ⚠ The startup vector table must match the device IRQ numbering — a mismatch silently
   misroutes every ISR (keep it in sync if you ever edit it).
-- **Keil MDK (uVision)**: project `Keil/mit_h473.uvprojx`, target `mit_h473`, device
+- **Keil MDK (uVision)**: project `Keil/robot_mc.uvprojx`, target `robot_mc`, device
   `N32H473CE`, **AC6** compiler, scatter file `Keil/ODrive_N32.sct`. Include paths:
   `Core/Inc`, `Drivers/CMSIS/{core,device}`,
   `Drivers/n32h47x_48x_std_periph_driver/inc`, `Drivers/n32h47x_48x_usbfsd_driver/inc`.
@@ -72,10 +72,10 @@ Two equivalent builds produce the same firmware:
   (GNU/`arm-none-eabi-gcc`) image boots and talks CAN, but the commutation encoder reads a
   constant 0 (`telemetry.encoder_raw == 0`, `elec_angle` frozen, `lost_frames == 0`) with the
   same sources that work when flashed from Keil. Root cause **unknown / not investigated**.
-  Bench-verify with the **Keil** image (`Keil/Objects/mit_h473.axf`) until this is fixed, and
+  Bench-verify with the **Keil** image (`Keil/Objects/robot_mc.axf`) until this is fixed, and
   don't conclude "the firmware is broken" from a `make` image symptom.
 - Testing: `make check` (generated tables/docs are current) and `make hosttest`
-  (`tools/test_{prefs_codec,can_cyberbeast,motion_law,dual_gear,cogging,scope_law,endpoint_proto}.c`,
+  (`tools/test_{prefs_codec,can_cyberbeast,motion_law,stall_law,dual_gear,cogging,scope_law,endpoint_proto}.c`,
   no target hardware) are the only automated checks; `make hosttest-py`
   (`tools/test_mc_ep_can.py`, needs `python-can`, fake device on a virtual bus)
   covers the host tool's CAN transport; `make hosttest-rmc`
@@ -84,11 +84,12 @@ Two equivalent builds produce the same firmware:
   Everything else is verified by a clean build + bench testing by the maintainer
   (`tools/cb_bench.py` drives the CYBERBEAST platform over slcan: `--stage-a/-b/-c/-c-static/-d`,
   `--reset-test`, `--timeout-test`; `tools/csv_csp_test.py` drives the velocity/position
-  loops over USB: `plain|csv|csp|timeout|sweep`; `tools/gear_test.py` verifies the dual-gear
+  loops over USB: `plain|csv|csp|timeout|sweep`; `tools/stall_test.py` drives the
+  stall/jam protection over USB: `status|csv|csp|verify`; `tools/gear_test.py` verifies the dual-gear
   absolute position over USB CDC: `check|verify|powercycle|capture|zero|ratio`;
   `tools/blcan.py` drives the OpenBootloader over CAN for OTA: `sync|version|id|read|write|
   erase|go|upgrade` — usage in `tools/blcan_使用说明.md`; the integrated one-command
-  path is `rmc flash build/mit_h473.bin` (`tools/rmc/rmc/ota.py`, `make hosttest-rmc`);
+  path is `rmc flash build/robot_mc.bin` (`tools/rmc/rmc/ota.py`, `make hosttest-rmc`);
   `rmc recover <fw> --wait 60` is the no-J-Link brick recovery (continuous SYNC across a
   power cycle, then flash).
 - ⚠ **Flashing this board is unreliable at high SWD clocks** (bench, 2026-10-30): reads and
@@ -440,8 +441,23 @@ Invariants carried from upstream — keep them:
   （USB 单独供电时 `v_bus=0`，否则一上电就锁故障把人挡在菜单外）；
   `FAULT_FET_OT`/`FAULT_MOT_OT` 在 `hi + 5 °C` 时锁存（与 ODrive 的 `do_checks()` 一致）。
 - `commutate()` 每拍算一次电流上限：`I_MAX` × 温度降流（`[lo,hi]` 线性）× 
-  `config.torque_lim/(KT·GR)`，再按估算母线电流 `config.i_dc_max` 回压指令。
+  `config.torque_lim/(KT·GR)`，再按估算母线电流 `config.i_dc_max` 回压指令；
+  最后与主循环算好的过载热 fold-back 取 min（见下一条）。
   温度保护关闭时**完全不影响** `I_MAX`。
+- **堵转/卡死保护**（`config.stall_enable`，默认关）：判据在 `Core/Inc/stall_law.h`，
+  主循环 `Core/Src/stall.c:stall_poll()`，**不进 40 kHz 中断**。三与门：
+  `|v_ref|>stall_v_min`、`|v_ref−v_fb|>max(frac·|v_ref|, err_min)`、
+  `|I|>frac·i_cmd_max`（I 用 dq 幅值，MTPA 下不能用 |i_q|），连续 `stall_time_ms` 锁 `FAULT_STALL (1<<7)`。
+  CSP/CSV 默认覆盖；MIT 的 `v_des≠0`（真正的运动指令）要 `config.stall_impedance_en`，
+  TORQUE/CURRENT 帧固件每帧把 `v_des` 清 0、**覆盖不到**；`pos_hold`、惯量/齿槽
+  标定、scope 注入期间不布防。它补的是 `FAULT_POS` 在“顶速追赶时被堵”的盲区，
+  **不要改 `FAULT_POS` 的语义**（未饱和才判定）。
+- **绕组过载保护**（I²t 热模型，`config.overload_enable`，默认关）：判据在
+  `Core/Inc/overload_law.h`（`τ·dq/dt = I²−q`，`h=q/I_c²`，`I_c=config.overload_current`），
+  主循环 `Core/Src/overload.c:overload_poll()`，**不进 40 kHz 中断**；`h≥1` 锁
+  `FAULT_OVERLOAD (1<<8)`。`commutate()` 只在 `i_lim_base`（温度/转矩限幅后的标称上限）
+  之后加一次 fold-back 比较；**不要拿 `i_max` 当插值起点**（它已含上一拍的 fold-back，
+  会逐拍收缩）。NTC 硬保护保持独立，两者取 min。
 - **NTC 温度在主循环算**（`update_thermistors()`，从 `run_fsm_slow()` 第一件事调用），
   不在 40 kHz 中断里算；`dt` 由 `controller.loop_count` 的差得出（主循环没有固定周期）。
   换算照搬 ODrive `ThermistorCurrentLimiter` 的四阶多项式 + 两级 0.1 s 低通，

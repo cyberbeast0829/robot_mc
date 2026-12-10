@@ -10,8 +10,8 @@
   rmc scan | probe
   rmc backup cfg.json | restore cfg.json [--yes] [--save]
   rmc liveplotter telemetry.position --window 10
-  rmc flash build/mit_h473.bin      # CAN OTA（进 OpenBootloader → 擦/写/校验 → 跳回 App）
-  rmc recover build/mit_h473.bin    # 变砖恢复：持续发 SYNC 抓握手窗口再刷机
+  rmc flash build/robot_mc.bin      # CAN OTA（进 OpenBootloader → 擦/写/校验 → 跳回 App）
+  rmc recover build/robot_mc.bin    # 变砖恢复：持续发 SYNC 抓握手窗口再刷机
 
 连接选项：
   CAN（默认，出货板）：--interface slcan|pcan|socketcan|gs_usb|… --channel COM3

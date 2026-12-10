@@ -14,7 +14,7 @@
 ## 构建
 
 ```bash
-make              # build/mit_h473.elf/.hex/.bin
+make              # build/robot_mc.elf/.hex/.bin
 make DEBUG=1      # -Og -g3
 make size         # 段大小
 make check        # 生成的参数表/文档是否最新（提交前跑）
@@ -26,7 +26,7 @@ make clean
 需要 `arm-none-eabi-gcc` 在 PATH（`GCC_PATH=` 可覆盖）。Windows 上建议用
 MSYS2 bash：Chocolatey 的 make 用 cmd，`mkdir -p` 会失败。
 
-也支持 **Keil MDK（AC6）**：`Keil/mit_h473.uvprojx`，scatter `Keil/ODrive_N32.sct`。
+也支持 **Keil MDK（AC6）**：`Keil/robot_mc.uvprojx`，scatter `Keil/ODrive_N32.sct`。
 
 > ⚠ `adc.c`/`tim.c` 有 `USER CODE` 块之外的手工修改，CubeMX 重新生成会静默丢掉它们。
 > 上游 STM32F446 时代的 `motorcontrol.ioc`、`.cproject`/`.project`/`.mxproject`、
@@ -62,9 +62,9 @@ rmc --interface socketcan --channel can0 tree      # Linux
 rmc --fd --data-bitrate 5000000 tree               # CAN FD 5M
 
 # 固件升级走 CAN OTA（OpenBootloader；只擦 app 区，参数/零点/标定保留）
-rmc --channel COM3 flash build/mit_h473.bin
-rmc --channel COM3 flash Keil/Objects/mit_h473.hex                  # Keil 产物自带地址
-rmc --channel COM3 recover build/mit_h473.bin --wait 60             # 变砖恢复（不需要 J-Link）
+rmc --channel COM3 flash build/robot_mc.bin
+rmc --channel COM3 flash Keil/Objects/robot_mc.hex                  # Keil 产物自带地址
+rmc --channel COM3 recover build/robot_mc.bin --wait 60             # 变砖恢复（不需要 J-Link）
 ```
 
 `rmc flash` 支持上面所有后端（slcan/pcan/gs_usb/…）；**socketcan 需要先把接口

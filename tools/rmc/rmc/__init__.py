@@ -8,7 +8,7 @@
         dev.action.save()
 
     from rmc import ota
-    ota.upgrade("build/mit_h473.bin", channel="COM3")   # CAN OTA
+    ota.upgrade("build/robot_mc.bin", channel="COM3")   # CAN OTA
 
 命令行：`rmc --help`
 """

@@ -1,5 +1,5 @@
 {
-  "next_id": 300,
+  "next_id": 318,
   "map": {
     "config.i_bw": 1,
     "config.i_max": 2,
@@ -298,6 +298,24 @@
     "telemetry.slcan_baud_reject": 296,
     "system.usb_proto": 297,
     "system.slcan_state": 298,
-    "system.slcan_host_id": 299
+    "system.slcan_host_id": 299,
+    "config.stall_enable": 300,
+    "config.stall_impedance_en": 301,
+    "config.stall_time_ms": 302,
+    "config.stall_v_min": 303,
+    "config.stall_err_frac": 304,
+    "config.stall_err_min": 305,
+    "config.stall_i_frac": 306,
+    "telemetry.stall_timer": 307,
+    "telemetry.stall_flags": 308,
+    "config.overload_enable": 309,
+    "config.overload_current": 310,
+    "config.overload_tau": 311,
+    "config.overload_cool_tau": 312,
+    "config.overload_warn": 313,
+    "config.overload_foldback": 314,
+    "telemetry.overload_state": 315,
+    "telemetry.overload_h": 316,
+    "telemetry.overload_cap": 317
   }
 }
