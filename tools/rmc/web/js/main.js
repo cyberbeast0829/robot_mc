@@ -1,0 +1,404 @@
+// 入口：连接管理、节点列表、标签页、全局急停、日志。
+import { Store } from './state.js';
+import { el, clear, toast, setStatus, ts } from './ui/dom.js';
+import { mountTree } from './ui/tree.js';
+import { mountMonitor } from './ui/monitor.js';
+import { mountMotion } from './ui/motion.js';
+import { mountBackup } from './ui/backup.js';
+import { mountFirmware } from './ui/firmware.js';
+import { SlcanPort } from './core/slcan.js';
+import { CyberBus } from './core/bus.js';
+import { Device } from './core/device.js';
+import { MockDevicePort, DEMO_PARAMS } from './core/mock.js';
+import { scanBus, describeScan } from './core/scan.js';
+import { CB_MSG, CB_PRI, errorFlagsText, AXIS_STATE_NAMES } from './core/cb.js';
+
+const store = new Store();
+const cache = new Map(); // node -> Device
+const ctx = { store, meta: {} };
+
+const $ = (id) => document.getElementById(id);
+
+// ---- 顶部连接 --------------------------------------------------------------
+
+const btnConnect = $('btn-connect');
+const btnDemo = $('btn-demo');
+const btnScan = $('btn-scan');
+const btnDisconnect = $('btn-disconnect');
+const selBitrate = $('sel-bitrate');
+const chkFd = $('chk-fd');
+const inpNode = $('inp-node');
+const inpMaster = $('inp-master');
+const nodeList = $('node-list');
+const nodeDetail = $('node-detail');
+
+function connectionOptions() {
+	const raw = selBitrate.value;
+	if (raw.includes('+')) {
+		const [bitrate, dataBitrate] = raw.split('+').map(Number);
+		return { bitrate, dataBitrate, fd: true };
+	}
+	const bitrate = Number(raw);
+	const fd = chkFd.checked && bitrate >= 1000000;
+	return { bitrate, dataBitrate: fd ? 5000000 : 0, fd };
+}
+
+btnConnect.addEventListener('click', () => connectSerial().catch((error) => fail(error)));
+
+async function connectSerial() {
+	if (!SlcanPort.supported) {
+		toast('这个浏览器不支持 WebSerial：请用 Chrome/Edge，并确保页面是 https 或 localhost。', 'err', 12000);
+		return;
+	}
+	let serialPort;
+	try {
+		serialPort = await SlcanPort.requestPort();
+	} catch {
+		return; // 用户取消
+	}
+	const options = connectionOptions();
+	setStatus(store, '打开串口…', 'busy');
+	const port = new SlcanPort(serialPort, { log: store.log });
+	port.onDisconnect = () => {
+		store.log('err', '串口断开');
+		toast('串口断开：检查 USB 线/板子是否重启', 'err', 9000);
+		resetConnection('串口已断开');
+	};
+	try {
+		await port.open(options);
+	} catch (error) {
+		// open() 内部已经释放了串口/reader/writer；这里再兜一次（覆盖 requestPort 之后
+		// 早期失败的情况），否则同一 SerialPort 上的下一次连接会被"端口已打开"挡住。
+		try { await port.close(); } catch { /* ignore */ }
+		toast('打开串口失败：' + error.message, 'err', 9000);
+		setStatus(store, '未连接', 'idle');
+		return;
+	}
+	await attachBus(new CyberBus(port, { masterId: Number(inpMaster.value) || 0xfe }), {
+		mode: 'connected', bitrate: options.bitrate, fd: options.fd,
+	});
+}
+
+btnDemo.addEventListener('click', () => connectDemo().catch((error) => fail(error)));
+
+async function connectDemo() {
+	await shutdown();
+	const port = new MockDevicePort({
+		node: 1, params: DEMO_PARAMS, descriptorDelayMs: 0, heartbeatMs: 100,
+	});
+	const bus = new CyberBus(port, { masterId: 0xfe });
+	await attachBus(bus, { mode: 'demo', bitrate: 1000000, fd: false, demo: true });
+}
+
+async function attachBus(bus, { mode, bitrate, fd, demo = false }) {
+	await shutdown();
+	cache.clear();
+	store.set({
+		bus, port: bus.port, mode, bitrate, fd,
+		device: null, node: null, info: null, nodes: new Map(),
+	});
+	btnDisconnect.hidden = false;
+	btnConnect.hidden = true;
+	setStatus(store, demo ? '演示模式：扫描中…' : '扫描总线…', 'busy');
+	await scan({ quiet: true });
+	if (!store.state.nodes.size) {
+		setStatus(store, demo ? '演示模式' : '已连接（没看到节点）', 'err');
+		store.log('warn', '总线上没有节点：检查速率/协议 config.can_prot=1/终端电阻');
+		// 有节点号输入时仍尝试连它
+		await selectNode(Number(inpNode.value) || 1);
+		return;
+	}
+	const preferred = store.state.nodes.has(Number(inpNode.value)) ? Number(inpNode.value) : [...store.state.nodes.keys()][0];
+	await selectNode(preferred);
+}
+
+btnScan.addEventListener('click', async () => {
+	if (!store.bus) {
+		toast('先点「选择串口」或「演示」', 'err');
+		return;
+	}
+	try {
+		await scan({ quiet: false });
+	} catch (error) {
+		fail(error);
+	}
+});
+
+async function scan({ quiet }) {
+	const bus = store.bus;
+	if (!bus) return;
+	if (!quiet) setStatus(store, '扫描总线（被动监听 2 s）…', 'busy');
+	const nodes = await scanBus(bus, 2.0);
+	store.set({ nodes });
+	renderNodes();
+	if (!quiet) {
+		const lines = describeScan(nodes);
+		for (const line of lines) store.log('info', line);
+		toast(lines.length ? lines.join('\n') : '一帧都没有：检查速率/接线/终端电阻/协议（config.can_prot=1）',
+			lines.length ? '' : 'err', 9000);
+		setStatus(store, `${nodes.size} 个节点`, nodes.size ? 'ok' : 'err');
+	}
+	return nodes;
+}
+
+function renderNodes() {
+	clear(nodeList);
+	const nodes = [...store.state.nodes.entries()].sort((a, b) => a[0] - b[0]);
+	for (const [src, node] of nodes) {
+		const label = el('span', { class: 'nid', text: `节点 ${src}` });
+		const sub = el('span', { class: 'sub' });
+		if (node.heartbeat) {
+			const hb = node.heartbeat;
+			sub.textContent = `${AXIS_STATE_NAMES[hb.axisState] || hb.axisState}`
+				+ ` · ${(hb.vel / (2 * Math.PI) * 60).toFixed(1)} RPM`
+				+ ` · ${hb.motTemp.toFixed(0)} °C`
+				+ (hb.errFlags ? ` · 错误 ${errorFlagsText(hb.errFlags)}` : '');
+		} else {
+			sub.textContent = `${node.total} 帧（无心跳）`;
+		}
+		const li = el('li', { onclick: () => selectNode(src).catch((error) => fail(error)) }, label, sub);
+		if (src === store.state.node) li.classList.add('active');
+		nodeList.append(li);
+	}
+}
+
+async function selectNode(nodeId) {
+	const bus = store.bus;
+	if (!bus) return;
+	let device = cache.get(nodeId);
+	if (!device) {
+		device = new Device(bus, nodeId);
+		cache.set(nodeId, device);
+	}
+	store.set({ node: nodeId, device: null, info: null });
+	renderNodes();
+	setStatus(store, `下载节点 ${nodeId} 的描述符…`, 'busy');
+	try {
+		if (!device.descriptor.length || device.crc === 0) {
+			await device.connect((got, total) => {
+				if (got === 0) setStatus(store, `描述符 ${total} 字节…`, 'busy');
+				else if (got === total) setStatus(store, '校验描述符…', 'busy');
+				else setStatus(store, `描述符 ${got}/${total} B`, 'busy');
+			});
+		}
+		store.set({ device });
+		setStatus(store, `节点 ${nodeId} · ${device.endpoints.length} 参数`, 'ok');
+		store.log('info', `节点 ${nodeId} 描述符 OK：${device.endpoints.length} 个 endpoint，CRC 0x${(device.crc & 0xffff).toString(16).toUpperCase().padStart(4, '0')}`);
+		renderNodeDetail();
+	} catch (error) {
+		setStatus(store, '描述符失败', 'err');
+		fail(error);
+	}
+}
+
+async function renderNodeDetail() {
+	clear(nodeDetail);
+	const device = store.device;
+	if (!device) return;
+	nodeDetail.append(el('p', { class: 'hint' }, '读取设备信息…'));
+	let info;
+	try {
+		info = await device.info();
+	} catch (error) {
+		nodeDetail.textContent = '信息读取失败：' + error.message;
+		return;
+	}
+	store.set({ info });
+	clear(nodeDetail);
+	const dl = el('dl', {});
+	const add = (key, value) => {
+		if (value === undefined || value === null) return;
+		dl.append(el('dt', { text: key }), el('dd', { text: typeof value === 'bigint' ? value.toString() : String(value) }));
+	};
+	add('serial', info.serial_number);
+	add('fw', [info.fw_major, info.fw_minor, info.fw_revision, info.fw_unreleased].filter((v) => v !== undefined).join('.'));
+	add('hw', [info.hw_major, info.hw_minor, info.hw_variant].filter((v) => v !== undefined).join('.'));
+	add('can_id', info.can_id);
+	add('schema', info.config_schema);
+	add('prefs', `${info.prefs_loaded ? '已加载' : '未加载'} #${info.prefs_sequence ?? '?'}  CRC ${info.descriptor_crc}`);
+	nodeDetail.append(dl);
+}
+
+btnDisconnect.addEventListener('click', () => shutdown().then(() => setStatus(store, '未连接', 'idle')));
+
+async function shutdown() {
+	const bus = store.bus;
+	store.set({ bus: null, port: null, device: null, node: null, info: null, nodes: new Map() });
+	cache.clear();
+	renderNodes();
+	clear(nodeDetail);
+	btnDisconnect.hidden = true;
+	btnConnect.hidden = false;
+	if (bus) {
+		try { await bus.close(); } catch { /* ignore */ }
+	}
+}
+
+function resetConnection(statusText) {
+	store.set({ bus: null, port: null, device: null, node: null, info: null, nodes: new Map() });
+	cache.clear();
+	renderNodes();
+	clear(nodeDetail);
+	btnDisconnect.hidden = true;
+	btnConnect.hidden = false;
+	setStatus(store, statusText, 'err');
+}
+
+function fail(error) {
+	console.error(error);
+	store.log('err', error.message || String(error));
+	setStatus(store, '错误', 'err');
+	toast(error.message || String(error), 'err', 9000);
+}
+
+// ---- 急停 -----------------------------------------------------------------
+
+$('btn-estop').addEventListener('click', async () => {
+	if (!store.bus) {
+		toast('没有连接总线', 'err');
+		return;
+	}
+	try {
+		// 先停本地下发循环再广播：只发 0xC0 的话 50 Hz 控制帧还会继续往总线上灌，
+		// 用户清完故障再使能时旧目标会立刻恢复。
+		const session = ctx.motionSession;
+		if (session) await session.estop();
+		else {
+			await store.bus.sendNow(CB_MSG.ESTOP, 0xff, new Uint8Array(0), {
+				priority: CB_PRI.EMERGENCY, dest: 0xff,
+			});
+		}
+		store.log('warn', '广播急停 0xC0（FAULT_ESTOP 锁存，需清故障才能再使能）');
+		toast('已广播急停（0xC0）', 'err', 8000);
+	} catch (error) {
+		fail(error);
+	}
+});
+
+// ---- 标签页 ---------------------------------------------------------------
+//
+// 只有两个主标签：控制台（运动 + 监视并排）、参数 / 配置（参数表 + 备份）。
+// 固件升级用得很少，放成顶栏右上角的灰色小按钮（不进标签栏）。
+
+const views = {
+	control: $('view-control'), tree: $('view-tree'), firmware: $('view-firmware'),
+};
+
+function showView(name) {
+	for (const button of document.querySelectorAll('#tabs button')) {
+		button.classList.toggle('active', button.dataset.view === name);
+	}
+	for (const [key, node] of Object.entries(views)) node.classList.toggle('active', key === name);
+	$('btn-firmware').classList.toggle('active', name === 'firmware');
+}
+
+for (const button of document.querySelectorAll('#tabs button')) {
+	button.addEventListener('click', () => showView(button.dataset.view));
+}
+
+$('btn-firmware').addEventListener('click', () => {
+	const firmware = views.firmware;
+	if (firmware.classList.contains('active')) {
+		showView('control');
+	} else {
+		showView('firmware');
+	}
+});
+
+// ---- 日志 -----------------------------------------------------------------
+
+const logNode = $('log');
+store.onLog((entry) => {
+	const line = el('div', { class: 'log-line ' + entry.kind },
+		`${ts(entry.ts)}  ${entry.text}`);
+	logNode.append(line);
+	while (logNode.childElementCount > 500) logNode.firstChild.remove();
+	logNode.scrollTop = logNode.scrollHeight;
+});
+
+$('btn-log-clear').addEventListener('click', () => { clear(logNode); });
+$('btn-log-copy').addEventListener('click', async () => {
+	try {
+		await navigator.clipboard.writeText(logNode.innerText);
+		toast('日志已复制', 'ok');
+	} catch {
+		toast('剪贴板不可用', 'err');
+	}
+});
+
+// ---- 底部统计 -------------------------------------------------------------
+
+setInterval(() => {
+	const bus = store.bus;
+	const node = $('bus-stats');
+	if (!bus) {
+		node.textContent = '';
+		return;
+	}
+	const port = bus.port;
+	node.textContent = `RX ${bus.rxFrames}  TX ${bus.txFrames}`
+		+ `  · 适配器收 ${port.framesRx ?? 0} 发 ${port.framesTx ?? 0}`;
+}, 1000);
+
+// ---- 参数元数据（中文 brief / require）------------------------------------
+
+async function loadMeta() {
+	try {
+		const response = await fetch('data/params_meta.json', { cache: 'no-cache' });
+		if (!response.ok) return;
+		const data = await response.json();
+		ctx.meta = data.meta || {};
+	} catch {
+		// 没有 meta 也能用，只是少了中文说明
+	}
+}
+
+// ---- 启动 -----------------------------------------------------------------
+
+async function boot() {
+	mountMotion(ctx, $('motion-host'));
+	mountMonitor(ctx, $('monitor-host'));
+	const { backupHost } = mountTree(ctx, views.tree);
+	mountBackup(ctx, backupHost);
+	mountFirmware(ctx, views.firmware);
+	await loadMeta();
+	if (!SlcanPort.supported) {
+		store.log('warn', '这个浏览器没有 WebSerial（需要 Chrome/Edge + https/localhost）。演示模式仍可用。');
+		btnConnect.disabled = true;
+	}
+	store.log('info', '网页版 rmc：CYBERBEAST over SLCAN。先选串口，或点「演示」试界面。');
+	setStatus(store, '未连接', 'idle');
+	renderNodes();
+	const params = new URLSearchParams(location.search);
+	if (params.get('demo') === '1') {
+		await connectDemo();
+	}
+}
+
+ctx.reconnect = async () => {
+	// OTA 之后：适配器还在（独立适配器拓扑），把总线重新挂上并重新扫描；
+	// 控制器自带的 CDC 口在进 bootloader 时就没了，这里会失败并提示手动重选。
+	const slcan = store.state.port;
+	const { bitrate, fd, mode } = store.state;
+	if (mode === 'demo') {
+		try { await shutdown(); } catch { /* ignore */ }
+		return;
+	}
+	if (!slcan || typeof slcan.open !== 'function') {
+		await shutdown();
+		toast('设备重启后请重新点「选择串口」连接', '', 8000);
+		return;
+	}
+	await shutdown();
+	try {
+		await slcan.open({ bitrate, fd, dataBitrate: fd ? 5000000 : 0 });
+		await attachBus(new CyberBus(slcan, { masterId: Number(inpMaster.value) || 0xfe }), {
+			mode: 'connected', bitrate, fd,
+		});
+		toast('已重新连接并扫描总线', 'ok');
+	} catch (error) {
+		toast('重连失败：' + error.message + '\n请重新点「选择串口」。', 'err', 10000);
+	}
+};
+
+boot().catch((error) => fail(error));

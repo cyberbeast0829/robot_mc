@@ -152,7 +152,15 @@ endpoints:
 endpoints-check:
 	$(PYTHON) tools/gen_endpoints.py --params params.json --ids tools/endpoint_ids.json --out . --check
 
-check: endpoints-check
+# 网页版 rmc（tools/rmc/web）用的中文 brief/require 元数据：描述符只放 ASCII，
+# 中文说明单独生成一份 JSON。改 params.json 后跑 `make web-meta`。
+web-meta:
+	$(PYTHON) tools/gen_web_meta.py --params params.json --out tools/rmc/web/data/params_meta.json
+
+web-meta-check:
+	$(PYTHON) tools/gen_web_meta.py --params params.json --out tools/rmc/web/data/params_meta.json --check
+
+check: endpoints-check web-meta-check
 
 ######################################
 # host tests
@@ -212,6 +220,11 @@ hosttest-py:
 # 需要 `pip install pytest python-can`。
 hosttest-rmc:
 	$(PYTHON) -m pytest -q tools/rmc/tests
+
+# 网页版 rmc 的纯前端测试（Node 18+ 自带 node:test，零依赖）。
+# 覆盖 CRC/ID/SLCAN 编解码、描述符分片、参数读写、事务队列、OTA、假设备端到端。
+hosttest-web:
+	cd tools/rmc/web && node --test
 
 ######################################
 # flash

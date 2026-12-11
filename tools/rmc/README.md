@@ -52,6 +52,31 @@ rmc --fd --data-bitrate 5000000 --interface slcan --channel COM3 tree
 FD 下仲裁域由固件固定在 1 Mbit/s（`--bitrate` 保持 1000000），`--data-bitrate`
 填 `config.can_baud`（2M/4M/5M）。5M 需要固件 `config.can_tdc` 自动补偿（默认开）。
 
+## 网页版（`tools/rmc/web`，纯静态）
+
+同一套 CYBERBEAST 协议搬进浏览器：WebSerial 直连 SLCAN 串口（控制器自带的 CDC 口，
+或独立的 CANable），零后端、零构建，丢进 Nginx 就能用。适合现场排障、给同事看曲线、
+或不方便装 Python 的电脑。
+
+```bash
+python tools/rmc/web/serve.py --port 8000
+# 浏览器（Chrome/Edge）打开 http://localhost:8000/?demo=1 先看演示模式
+```
+
+功能：参数树读写（带中文说明/前置条件/危险动作确认）、遥测监视 + 曲线 + CSV、
+CSP/CSV/转矩/电流 + 使能/急停、备份/恢复/恢复出厂、总线扫描与多节点、
+CAN OTA + 变砖恢复。界面只有「控制台」（运动 + 监视**并排**，改 `pos_gain`/`i_max`
+这类参数**立即生效**、不用失能）与「参数 / 配置」（参数表 + 折叠的备份区）两个标签，
+固件 OTA 收在顶栏小按钮里。
+
+⚠ **CSP 的位置是绝对的**（原点由 `action.zero` 决定），实测关节可以离零 70 圈，
+所以页面一使能就把目标播种成实测位置，并给 ±1°/±10°/±1 圈的相对点动；
+`p_max`/`p_min` 都为 0 表示不限位（界面会明说，不会拿 12.5 rad 冒充行程）。
+
+**只支持 CYBERBEAST**，且 **OTA 必须用独立适配器**
+（进 bootloader 后控制器自己的 USB 会消失）。用途、部署（Nginx/Docker）、
+限制与排障见 [web/README.md](web/README.md)；测试 `make hosttest-web`。
+
 ## 交互 shell（odrivetool 风格，多设备）
 
 ```bash

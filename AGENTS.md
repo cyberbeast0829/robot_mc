@@ -116,6 +116,8 @@ Two equivalent builds produce the same firmware:
 - `tools/rmc/README.md`：上位机包 `rmc`（PyPI **`robotmc`**）的安装、命令、shell、
   backup/restore 与发布流程（不占 `docs/` 的三份名额）。`tools/mc_ep.py` 只是
   转发到它的弃用 shim。
+- `tools/rmc/web/README.md`：网页版（WebSerial 静态前端）的使用、连接拓扑、
+  固件前提、OTA 限制、Nginx/Docker 部署与排障。
 
 不要再拆成 `docs/dev/*`、`docs/user/*` 的多文件结构——文档数量本身就是维护成本。
 
@@ -702,6 +704,43 @@ Zadig 装 WinUSB（CDC 不受影响）。
   所以 `set` 一律读回。CAN 传输的硬件无关回归测试是
   `python tools/test_mc_ep_can.py`（`make hosttest-py`）和 `tools/rmc/tests`
   （`make hosttest-rmc`），见 `docs/DEV.md` "测试"。
+- **网页版 `tools/rmc/web`**：同一套 CYBERBEAST 协议的纯静态前端（WebSerial → SLCAN →
+  CAN），零后端、零构建，`serve.py` 本地预览、`deploy/` 有 Nginx/Docker 样例；
+  **只支持 CYBERBEAST**，**OTA 必须用独立 CANable**（进 bootloader 后控制器自己的
+  CDC 会消失）。协议实现必须与 `rmc` 对齐（`PARAM_READ/WRITE` 分段、描述符
+  `0x24/0x25` + CRC16、动作用读触发、Mit 响应/心跳定标、bootloader 帧格式）；
+  改协议要同时改两边，`node --test`（`make hosttest-web`）覆盖帧/描述符/OTA/假设备。
+  ⚠ 两个真实适配器的坑（2026-12-10 台架，已兼容，别改回去）：① **命令应答不统一**——
+  本工程固件的 SLCAN 对 `V/S/O/C` 都回 CR，但 canable2-fw **只对 `V` 回一行 git 横幅**，
+  `S/O/C` 一个字节都不回，所以按"可选应答 + BEL 必报"实现，连通性靠描述符下载证明；
+  ② **被中断的描述符下载固件会继续推流**（`cb_desc_active` 不自动清），且描述符是
+  连续帧流——必须用**收件箱**缓存未匹配帧（一帧一注册会在同一串口块里丢帧），
+  发新请求前清收件箱并只接受 `[00 00][len][crc]` 元数据帧。
+  真机自检 `node tools/rmc/web/tests/real_device_smoke.mjs COMx`（传输）与
+  `csv_live_probe.mjs COMx`（转着改目标）。
+  界面布局：只有「控制台」(运动+监视并排) 与「参数 / 配置」(参数表+折叠的备份) 两个主
+  标签，固件 OTA 收进顶栏小按钮；运动页有**实时参数**（`pos_gain`/`vel_gain`/`vel_integrator_gain`
+  /`i_max`/`v_max`/斜坡 等，直接写端点、无需失能）。
+  ⚠ **目标必须是"活的"**：`MotionSession.startLoop()` 收的是**函数**，每拍从界面重读目标
+  （传快照会冻结目标，"转着改速度不生效"就是它）；监视页默认 50 Hz 采样。
+  ⚠ **控制模式与 `config.input_mode` 必须配套**（规则在 `js/core/motion.js` 的
+  `INPUT_MODE_RULES`/`pickInputMode()`，切换模式时自动改并提示）：CSP 只许 1/3/5（否则
+  改 3）、CSV 只许 1/2（否则改 2）、转矩/电流只许 1/6（否则改 6）。配错的表现是
+  "目标给了但环不跟"。
+  使能/失能按钮由**反馈**驱动（心跳 `axisState==8`，无心跳时看 MIT 响应 mode 4..7），
+  不靠本地标志；离开闭环 >2.5 s 自动停发控制帧。顶栏全局急停也会先停本地循环再广播
+  `0xC0`（历史上只广播，控制帧会继续发）。
+  ⚠ **CSP 的目标位置是绝对的**（固件 `p_des = deg·π/180`，原点由 `action.zero` 定），
+  实测关节绝对位置可以离零 70 圈；所以 UI 一使能就把目标播种成实测位置，并给相对点动。
+  `p_max`/`p_min` 都为 0 表示**不限位**，别把 MIT 的 12.5 rad 当成行程显示。
+  中文 `brief`/`require` 脚本从 `params.json` 生成 `web/data/params_meta.json`，
+  改参数表后跑 `make web-meta`（`make check` 会校验）。
+- **统一运动**：`rmc motion csp|csv|torque|current` 三种协议同一套单位
+  （`--position` 输出轴转、`--velocity` RPM、`--torque` 输出轴 N·m、`--current`
+  电机端 A）；不加 `--enable` 只做只读检查，退出/异常自动回 MENU 或 CiA 402
+  失能。固件侧 LEGACY 的 `0x7/0x8/0x9/0xA` 是**小端**（布局同 CYBERBEAST
+  Classic，但 CYBERBEAST 是大端），解码后复用 `cb_apply_*_values/current_frame`；
+  CANopen 用默认 RPDO1/2/3（CSP/CSV/CST）+ SYNC，TPDO1/2 取状态。
 - **线上描述符必须是纯 ASCII，且类型名必须是 ODrive/Fibre 认得的**：
   `params.json` 里的中文 `brief` 只用于文档，**不进**设备描述符（OM/MS 端的
   JointSDK 轻量解析器不支持 `\uXXXX`，会整体解析失败）；动作端点在
