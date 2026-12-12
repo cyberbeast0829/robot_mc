@@ -95,7 +95,8 @@ void MX_GPIO_Init(void)
 
   GPIO_InitType GPIO_InitStructure;
 
-  RCC_EnableAHB1PeriphClk(RCC_AHB_PERIPHEN_GPIOB | RCC_AHB_PERIPHEN_GPIOC, ENABLE);
+  /* LED 在 PE6 -> 使能 GPIOE（MUX 在 PB15/PC13 已随旧板一起删除，不再需要 GPIOB/GPIOC） */
+  RCC_EnableAHB1PeriphClk(RCC_AHB_PERIPHEN_GPIOE, ENABLE);
   RCC_EnableAPB2PeriphClk(RCC_APB2_PERIPH_AFIO, ENABLE);
 
   /* 先把六路预驱输入拉低，直到 MX_TIM1_Init() 把它们交给 ATIM1。
@@ -105,15 +106,11 @@ void MX_GPIO_Init(void)
 
   GPIO_InitStruct(&GPIO_InitStructure);
 
-  GPIO_InitStructure.Pin        = MUX2_Pin;
+  GPIO_InitStructure.Pin        = LED_Pin;
   GPIO_InitStructure.GPIO_Mode  = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStructure.GPIO_Pull  = GPIO_NO_PULL;
   GPIO_InitStructure.GPIO_Current = GPIO_DC_2mA;
   GPIO_InitStructure.GPIO_Slew_Rate = GPIO_SR_SLOW_SLEW;
-  GPIO_InitPeripheral(MUX2_GPIO_Port, &GPIO_InitStructure);
-  GPIO_SetBits(MUX2_GPIO_Port, MUX2_Pin);
-
-  GPIO_InitStructure.Pin        = LED_Pin;
   GPIO_InitPeripheral(LED_GPIO_Port, &GPIO_InitStructure);
 
   GPIO_ResetBits(LED_GPIO_Port, LED_Pin);

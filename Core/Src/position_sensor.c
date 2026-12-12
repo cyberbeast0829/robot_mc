@@ -32,9 +32,11 @@ uint16_t spi_tx_words[2], spi_rx_words[2];
  * INTSTS / 写 INTCLR），语义与 SDK 完全相同。
  * 注意：这一段的收益很小（几十个周期）；ps_finish_sample() 那段实测的 −32%
  * 主要来自局部变量化和 count_buff 环形化（见那里的注释）。 */
-static inline int ps_tc1_set(void){ return (DMA2->INTSTS & DMA_FLAG_TC1) != 0u; }
-static inline int ps_tc2_set(void){ return (DMA2->INTSTS & DMA_FLAG_TC2) != 0u; }
-static inline void ps_clear_tc(void){ DMA2->INTCLR = DMA_FLAG_TC1 | DMA_FLAG_TC2; }
+/* 主编码器现在在 SPI3 + DMA1：TX = DMA1_CH3(TC3)、RX = DMA1_CH4(TC4)。
+ * 函数名沿用 tc1 = RX / tc2 = TX 的旧语义，调用点不用改。 */
+static inline int ps_tc1_set(void){ return (DMA1->INTSTS & DMA_FLAG_TC4) != 0u; }	// RX (CH4)
+static inline int ps_tc2_set(void){ return (DMA1->INTSTS & DMA_FLAG_TC3) != 0u; }	// TX (CH3)
+static inline void ps_clear_tc(void){ DMA1->INTCLR = DMA_FLAG_TC3 | DMA_FLAG_TC4; }
 static inline void ps_cs_low(void){ ENC_SPI_NSS_GPIO_Port->PBC = ENC_SPI_NSS_Pin; }
 static inline void ps_cs_high(void){ ENC_SPI_NSS_GPIO_Port->PBSC = ENC_SPI_NSS_Pin; }
 
@@ -50,7 +52,7 @@ void ps_warmup(EncoderStruct * encoder, int n){
 		SPI_Transmit_DMA((uint8_t *)spi_tx_words, 1);
 		SPI_Receive_DMA((uint8_t *)spi_rx_words, 1);
 		/* Bounded like ps_finish_sample: if the flags never arrive (DMA/SPI
-		 * misconfigured, see MX_SPI1_Init) this used to spin forever right here,
+		 * misconfigured, see MX_SPI3_Init) this used to spin forever right here,
 		 * before the FSM ever starts - and with DBG_IWDG_STOP set even the
 		 * watchdog can't rescue it under the debugger */
 		uint32_t wait = PS_WAIT_ITERS;
@@ -66,7 +68,7 @@ void ps_warmup(EncoderStruct * encoder, int n){
 /* The encoder read is split in two so that the SPI transfer is not dead time.
  * A frame is a fixed 16 bits at 7.5 MHz - 2.13 us, 521 cycles measured on the
  * wire - and no CPU-side trick makes it shorter (10 MHz is the encoder's limit
- * and this SPI can only divide its 120 MHz APB2 clock by powers of two, so
+ * and SPI3 can only divide its 60 MHz APB1 clock by powers of two, so /8 ->
  * 7.5 MHz is as fast as it goes).  What can be changed is whether the CPU waits
  * for it: the commutation interrupt starts the frame on entry, does the work
  * that does not need it (the ADC read and the fault check), and only then
@@ -112,8 +114,8 @@ int ps_finish_sample(EncoderStruct * encoder, float dt){
 		 * register clears RXNE/overrun, so a late frame cannot also swallow the
 		 * next one */
 		encoder->lost_frames++;
-		(void)SPI1->STS;
-		(void)SPI1->DAT;
+		(void)SPI3->STS;
+		(void)SPI3->DAT;
 		return 0;
 	}
 	/* 整段用局部变量跑完再写回：40 kHz 下每拍这一小段要做三十多次 SRAM 读写，
@@ -425,20 +427,22 @@ static DualGearParams ps_dg_params(void){
 	return p;
 }
 
-/* 副编码器单帧读取。调用者必须已经挡住控制中断（见 ps_sec_read） */
+/* 副编码器单帧读取（SPI1 + DMA2_CH2=TX / CH1=RX）。
+ * 主编码器已在 SPI3 + DMA1，两者不再共用总线，所以这里不再需要挡控制中断；
+ * 调用点仍在门极关闭的主循环路径（上电/标定/诊断）。 */
 static int ps_sec_read_locked(uint16_t * raw_out){
 	uint16_t tx = SEC_ENC_READ_WORD;
 	uint16_t rx = 0xFFFF;
 	DMA_ClearFlag(DMA_FLAG_TC1, DMA2);
 	DMA_ClearFlag(DMA_FLAG_TC2, DMA2);
 	GPIO_WriteBits(SEC_ENC_CS, Bit_RESET); // CS low
-	SPI_Transmit_DMA((uint8_t *)&tx, 1);
-	SPI_Receive_DMA((uint8_t *)&rx, 1);
+	SPI_Sec_Transmit_DMA((uint8_t *)&tx, 1);
+	SPI_Sec_Receive_DMA((uint8_t *)&rx, 1);
 	uint32_t wait = PS_WAIT_ITERS;
 	while((DMA_GetFlagStatus(DMA_FLAG_TC1, DMA2) == RESET) && (--wait != 0)){;}
 	GPIO_WriteBits(SEC_ENC_CS, Bit_SET); // CS high
-	SPI_StopTransmit_DMA();
-	SPI_StopReceive_DMA();
+	SPI_Sec_StopTransmit_DMA();
+	SPI_Sec_StopReceive_DMA();
 	if(wait == 0){
 		/* 和主编码器一样有界等待：副编码器没插/坏了不能把启动卡死。
 		 * 读状态再读数据清掉 RXNE/OVR，迟到的帧不会吞掉下一帧 */
@@ -458,13 +462,10 @@ static int ps_sec_read_locked(uint16_t * raw_out){
 }
 
 int ps_sec_read(uint16_t * raw_out){
-	int ok;
-	/* 副编码器和主编码器共用 SPI1 + DMA2（控制中断里每 25 us 用一次），
-	 * 所以读之前必须挡住控制中断；只关 ATIM1，USB/串口照常响应。
+	/* 副编码器独占 SPI1 + DMA2，主编码器在 SPI3 + DMA1，两者不再共用总线，
+	 * 所以读副编码器**不需要**再挡控制中断了（旧板共用 SPI1 时必须挡）。
 	 * 一帧 2.13 us + 有界等待，调用点都在门极关闭时（上电/标定/诊断） */
-	NVIC_DisableIRQ(PWM_ISR);
-	ok = ps_sec_read_locked(raw_out);
-	NVIC_EnableIRQ(PWM_ISR);
+	int ok = ps_sec_read_locked(raw_out);
 	if(!ok){sec_encoder.lost_frames++;}
 	return ok;
 }
@@ -486,7 +487,8 @@ int ps_dual_gear_config_ok(void){
 }
 
 /* 同一时刻的读数对：屏蔽一次控制中断，把副编码器帧和主编码器的当前单圈值一起取走。
- * 门极关闭时转子静止，主编码器"最多陈旧 25 us"不影响结果 */
+ * 这里仍要挡中断——不是为 SPI（主副已分线），而是为了让 encoder->raw 与
+ * count_wrapped 取到同一拍的值。门极关闭时转子静止，"最多陈旧 25 us"不影响结果 */
 static int ps_dg_snapshot(EncoderStruct * encoder, uint16_t * sec_raw, int * first_raw, int * wrapped){
 	int ok;
 	NVIC_DisableIRQ(PWM_ISR);

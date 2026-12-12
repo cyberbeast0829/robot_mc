@@ -427,8 +427,8 @@ int main(void)
   MX_GPIO_Init();
   MX_USART2_UART_Init();
   MX_TIM1_Init();
-  MX_SPI1_Init();
-  // MX_SPI3_Init();
+  MX_SPI3_Init();		// 主换向编码器（SPI3 + DMA1）
+  MX_SPI1_Init();		// 齿轮副编码器（SPI1 + DMA2）
   MX_PGA_Init();
   MX_ADC1_Init();
   MX_ADC2_Init();
@@ -475,8 +475,9 @@ int main(void)
   ps_warmup(&comm_encoder, 100);			// clear the noisy data when the encoder first turns on
 
   /* 齿轮式双编：用副编码器把转子"第几圈"解出来，恢复断电前的输出轴位置。
-   * 必须在控制中断使能（下面的 TIM_ConfigInt）之前做 —— 这条路要和 40 kHz
-   * 中断抢 SPI1/DMA2。先探一次副编码器，没做过 action.gear_capture
+   * 仍然要在控制中断使能（下面的 TIM_ConfigInt）之前做：副编码器在 SPI1/DMA2，
+   * 已与主编码器（SPI3/DMA1）分线，但这里读的是转子静止的初始状态，先做完
+   * 再启动 40 kHz 更稳妥。先探一次副编码器，没做过 action.gear_capture
    * （GEAR_REF_VALID = 0）时什么也不恢复，行为与改动前完全一致 */
   {
 	  int gear_present = ps_sec_probe();

@@ -1,16 +1,39 @@
 #ifndef HW_CONFIG_H
 #define HW_CONFIG_H
 
-#define SPI_SCK_Pin                     GPIO_PIN_3
-#define SPI_SCK_GPIO_Port               GPIOB
-#define SPI_MISO_Pin                    GPIO_PIN_4
-#define SPI_MISO_GPIO_Port              GPIOB
-#define SPI_MOSI_Pin                    GPIO_PIN_5
-#define SPI_MOSI_GPIO_Port              GPIOB
-#define ENC_SPI_NSS_Pin                 GPIO_PIN_15
-#define ENC_SPI_NSS_GPIO_Port           GPIOA
-#define SEC_ENC_SPI_NSS_Pin             GPIO_PIN_1
-#define SEC_ENC_SPI_NSS_GPIO_Port       GPIOD
+/* 编码器 SPI（N32H473：本板主、副编码器各用一条 SPI，不再共用）
+ *
+ *   主换向编码器（40 kHz 中断里读，DMA 直读）：SPI3
+ *       SCK = PC3 (SPI3_SCK,  AF2)
+ *       MISO= PA0 (SPI3_MISO, AF12)
+ *       MOSI= PC1 (SPI3_MOSI, AF1)
+ *       NSS = PD1（软件 GPIO 片选）
+ *   齿轮副编码器（只在主循环读）：SPI1（沿用旧布线的主编码器那一组脚）
+ *       SCK = PB3, MISO = PB4, MOSI = PB5
+ *       NSS = PA15（软件 GPIO 片选；PA15/PB3/PB4 需 SWJ 重映射后才能当普通脚）
+ *
+ *（N32H473 自带三相预驱，门极驱动仍是片上预驱，tim.c 的 PWM/预驱配置不用动；这里变的
+ *  只是本板的编码器布线。）
+ * ⚠ 两个片选相对旧固件是**互换**的：旧固件 PA15 是主、PD1 是副；本板 PD1 是主、
+ *   PA15 是副。别只看名字，改 SPI 号/CS 时两处要一起改。
+ * ⚠ SPI3 挂在 APB1(60 MHz)，SPI1 挂在 APB2(120 MHz)，所以两条 SPI 的分频不同
+ *   （见 spi.c 的 hspi3 / hspi1），都是为了维持 KTH7823 的 <=10 MHz。 */
+#define SPI_SCK_Pin                     GPIO_PIN_3      // PC3 = SPI3_SCK（主编码器）
+#define SPI_SCK_GPIO_Port               GPIOC
+#define SPI_MISO_Pin                    GPIO_PIN_0      // PA0 = SPI3_MISO
+#define SPI_MISO_GPIO_Port              GPIOA
+#define SPI_MOSI_Pin                    GPIO_PIN_1      // PC1 = SPI3_MOSI
+#define SPI_MOSI_GPIO_Port              GPIOC
+#define ENC_SPI_NSS_Pin                 GPIO_PIN_1      // PD1 主编码器片选
+#define ENC_SPI_NSS_GPIO_Port           GPIOD
+
+/* 副编码器 SPI1 数据脚（PB3/PB4/PB5） */
+#define SEC_SPI_SCK_Pin                 GPIO_PIN_3      // PB3 = SPI1_SCK（副编码器）
+#define SEC_SPI_MISO_Pin                GPIO_PIN_4      // PB4 = SPI1_MISO
+#define SEC_SPI_MOSI_Pin                GPIO_PIN_5      // PB5 = SPI1_MOSI
+#define SEC_SPI_GPIO_Port               GPIOB
+#define SEC_ENC_SPI_NSS_Pin             GPIO_PIN_15     // PA15 副编码器片选
+#define SEC_ENC_SPI_NSS_GPIO_Port       GPIOA
 
 #define USB_DM_Pin                      GPIO_PIN_11
 #define USB_DP_Pin                      GPIO_PIN_12
@@ -25,10 +48,6 @@
 #define GLS_V_Pin                       GPIO_PIN_14
 #define GLS_W_Pin                       GPIO_PIN_15
 #define GLS_VW_GPIO_Port                GPIOB
-
-#define AUX_H_Pin                       GPIO_PIN_0
-#define AUX_L_Pin                       GPIO_PIN_1
-#define AUX_GPIO_Port                   GPIOC
 
 #define VBUS_AD_Pin                     GPIO_PIN_7
 #define VBUS_AD_GPIO_Port               GPIOE
@@ -62,28 +81,6 @@
 #define USART_EN_Pin                    GPIO_PIN_2
 #define USART_EN_GPIO_Port              GPIOD
 
-#define EXT_SDA_RX_Pin                  GPIO_PIN_7
-#define EXT_SCL_TX_Pin                  GPIO_PIN_6
-#define EXT_I2C_USART_GPIO_Port         GPIOB
-
-#define DIR_IN_Pin                      GPIO_PIN_14
-#define DIR_IN_GPIO_Port                GPIOC
-#define RM_EN_Pin                       GPIO_PIN_14
-#define RM_EN_GPIO_Port                 GPIOB
-
-#define MUX1_Pin                        GPIO_PIN_15
-#define MUX1_GPIO_Port                  GPIOB
-#define MUX2_Pin                        GPIO_PIN_13
-#define MUX2_GPIO_Port                  GPIOC
-
-#define PWM_IN_OUT_Pin                  GPIO_PIN_0
-#define PWM_IN_OUT_GPIO_Port            GPIOA
-
-#define GPIO1_Pin                       GPIO_PIN_15
-#define GPIO1_GPIO_Port                 GPIOC
-#define GPIO2_Pin                       GPIO_PIN_14
-#define GPIO2_GPIO_Port                 GPIOC
-
 #define LED_Pin                         GPIO_PIN_6
 #define LED_GPIO_Port                   GPIOE
 
@@ -116,14 +113,14 @@
  * fsm_enter_state()/fsm_exit_state()/fault_shutdown(). */
 
 /* SPI encoder (the commutation encoder is on SPI1 + DMA2, see spi.c/position_sensor.c) */
-#define ENC_CS			ENC_SPI_NSS_GPIO_Port, ENC_SPI_NSS_Pin	// Encoder SPI CS pin
+#define ENC_CS			ENC_SPI_NSS_GPIO_Port, ENC_SPI_NSS_Pin	// 主编码器 SPI3 片选（PD1）
 #define ENC_CPR			65536				// Encoder counts per revolution
 #define INV_CPR			1.0f/ENC_CPR
 #define ENC_READ_WORD	0x0000				// Encoder read command
-/* 齿轮式双编的第二路编码器（输出轴侧）：同一颗 KTH7823、同一个 SPI1，只是 NSS
- * 独立（PD1）。帧格式/分辨率与主编码器相同，所以 CPR 和读命令直接复用。
- * 只在主循环里读（上电恢复、标定、gear_read），不进 40 kHz 中断 —— 见
- * position_sensor.c 的 ps_sec_read()。 */
+/* 齿轮式双编的第二路编码器（输出轴侧）：同一颗 KTH7823，但本板**独立占用 SPI1**
+ * （主编码器已挪到 SPI3，两者不再共用总线），片选 PA15。帧格式/分辨率与主编码器
+ * 相同，所以 CPR 和读命令直接复用。只在主循环里读（上电恢复、标定、gear_read），
+ * 不进 40 kHz 中断 —— 见 position_sensor.c 的 ps_sec_read()。 */
 #define SEC_ENC_CS		SEC_ENC_SPI_NSS_GPIO_Port, SEC_ENC_SPI_NSS_Pin
 #define SEC_ENC_CPR		ENC_CPR
 #define SEC_ENC_READ_WORD	ENC_READ_WORD
@@ -203,10 +200,10 @@
  * 再往上加的部分是器件正向压降（见 docs/DEV.md "死区补偿"）。 */
 #define DT					.000025f		// Loop period
 /* 硬件版本（system.hw_version_*；CYBERBEAST 的 QUERY_DEVICE_INFO 也报这组值）。
- * CBL89 板。换板/改版必须同步这三行 —— 上位机靠它区分引脚与量程。 */
+ * 本板 CBL98（4.2.98）。换板/改版必须同步这三行 —— 上位机靠它区分引脚与量程。 */
 #define HW_VERSION_MAJOR	4
 #define HW_VERSION_MINOR	2
-#define HW_VERSION_VARIANT	89
+#define HW_VERSION_VARIANT	98
 /* dq 电压指令 → 物理伏特：svm() 把 dq 电压按 v_scale = v_bus*(DTC_MAX-DTC_MIN)*sqrt(1/3)
  * 归一化，所以 1 个指令单位 = 0.5/((DTC_MAX-DTC_MIN)*sqrt(1/3)) 伏。
  * 标定（calibration.c 的 CAL_V_PER_CMD）和母线功率估算（foc.c 的 i_bus）共用它，
