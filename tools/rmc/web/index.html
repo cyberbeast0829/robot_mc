@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>robot_mc · 网页版 rmc</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="topbar">
+	<div class="brand">robot_mc<span>web</span></div>
+	<div class="connbar">
+		<button id="btn-connect" class="primary">选择串口</button>
+		<select id="sel-bitrate" title="CAN 速率（必须等于 config.can_baud）">
+			<option value="1000000" selected>1 Mbit/s</option>
+			<option value="500000">500 kbit/s</option>
+			<option value="250000">250 kbit/s</option>
+			<option value="125000">125 kbit/s</option>
+			<option value="1000000+5000000">FD 1M / 5M</option>
+		</select>
+		<label class="chk" title="CAN FD 数据域"><input type="checkbox" id="chk-fd"> FD</label>
+		<label class="mini">节点 <input id="inp-node" type="number" min="1" max="127" value="1"></label>
+		<label class="mini">主站 <input id="inp-master" type="number" min="1" max="255" value="254"></label>
+		<button id="btn-scan">扫描总线</button>
+		<button id="btn-demo" title="无硬件时用内置假设备体验">演示</button>
+		<button id="btn-disconnect" hidden>断开</button>
+		<span id="conn-status" class="status idle">未连接</span>
+	</div>
+	<button id="btn-firmware" class="ghost tiny" title="固件升级 / 变砖恢复（用得少）">固件</button>
+	<button id="btn-estop" class="estop" title="广播 0xC0：锁 FAULT_ESTOP 并关栅极">急停</button>
+</header>
+
+<main>
+	<aside class="side">
+		<h2>总线节点</h2>
+		<ul id="node-list" class="nodes"></ul>
+		<div id="node-detail" class="node-detail"></div>
+	</aside>
+	<section class="workspace">
+		<nav class="tabs" id="tabs">
+			<button data-view="control" class="active">控制台</button>
+			<button data-view="tree">参数 / 配置</button>
+		</nav>
+		<div class="views">
+			<!-- 控制台：运动 + 监视 并排，不用来回切换 -->
+			<div class="view active" id="view-control">
+				<div class="ctrl-layout">
+					<div class="ctrl-left" id="motion-host"></div>
+					<div class="ctrl-right" id="monitor-host"></div>
+				</div>
+			</div>
+			<div class="view" id="view-tree"></div>
+			<div class="view" id="view-firmware"></div>
+		</div>
+	</section>
+</main>
+
+<footer class="logbar">
+	<div class="loghead">
+		<span>日志</span>
+		<button id="btn-log-clear">清空</button>
+		<button id="btn-log-copy">复制</button>
+		<span id="bus-stats" class="stats"></span>
+	</div>
+	<pre id="log" class="log"></pre>
+</footer>
+
+<div id="toast" class="toast" hidden></div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

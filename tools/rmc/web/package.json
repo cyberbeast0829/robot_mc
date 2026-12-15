@@ -1,0 +1,11 @@
+{
+  "name": "rmc-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "robot_mc 的网页版上位机：WebSerial/SLCAN + CYBERBEAST，纯静态、零依赖",
+  "scripts": {
+    "test": "node --test",
+    "serve": "python -m http.server 8000"
+  }
+}

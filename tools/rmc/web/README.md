@@ -1,0 +1,234 @@
+# 网页版 rmc（`tools/rmc/web`）
+
+浏览器里的上位机：用 **WebSerial + SLCAN** 直接连 CAN，跑 **CYBERBEAST** 协议，
+把 `rmc` 的参数访问层（描述符 / endpoint 读写 / 动作 / 备份 / OTA）搬到纯前端。
+
+- **纯静态**：没有后端、没有构建步骤、没有 npm 依赖（`package.json` 只为 `type: module` 与 `node --test`）。
+- **协议逐位对齐** `tools/rmc/rmc/`：29-bit ID、`PARAM_READ/WRITE`（>4 字节分段 + 写后读回）、
+  描述符 `0x24/0x25` 分片 + CRC16、动作用读触发、CSP/CSV/TORQUE/CURRENT 控制帧、Mit 响应与心跳解码、
+  OpenBootloader OTA（11-bit 帧 / 500 kbit/s / SYNC `0x128`）。
+- **演示模式**：`?demo=1` 用内置假设备，无硬件也能走完所有页面（也用于自动化测试）。
+
+## 快速开始
+
+```bash
+# 本机预览（自带正确的 .mjs MIME，Windows 上别用 python -m http.server）
+python tools/rmc/web/serve.py --port 8000
+# 浏览器打开 http://localhost:8000/?demo=1
+```
+
+没有硬件先看界面：点「演示」。真机：点「选择串口」，选中适配器的串口，页面自动
+`V → S8 → O` 握手、扫描总线 2 s、下载选中节点的描述符并显示参数树。
+
+> WebSerial 只在 **Chrome / Edge**（Chromium ≥ 89）且页面处于**安全上下文**时可用：
+> `https://…` 或 `http://localhost`（`127.0.0.1` 也算）。用局域网 IP 的 http 页面打不开串口。
+
+## 两种连接拓扑
+
+```
+① 直连控制器（开发板，只有一根 USB）
+   PC 浏览器 ──WebSerial──> 控制器 CDC（config.usb_proto=1，SLCAN 桥） ──CAN──> 本机 + 总线上的其它节点
+   ⚠ 进 bootloader 时这个 CDC 口会消失 → 不能做 OTA
+
+② 独立适配器（出货板/现场，OTA 必须用这种）
+   PC 浏览器 ──WebSerial──> CANable / CandleLight ──CAN──> 控制器（1..127）
+   ✅ 适配器不随控制器复位，OTA 可用
+```
+
+固件前提（出厂默认就是）：
+
+| 参数 | 值 | 说明 |
+| --- | --- | --- |
+| `config.usb_proto` | `1` | CDC 是 SLCAN；`0`（native 0xAA）网页版连不上 |
+| `config.can_prot` | `1` | CYBERBEAST（网页版只支持这一种） |
+| `config.can_baud` | 页面上选的速率 | Classic 默认 1 Mbit/s（`S8`） |
+
+三者不匹配时固件对 `O` 回 BEL，页面会提示"速率/协议不匹配"。
+
+## 界面
+
+两个主标签：**控制台**（左运动、右监视并排，做运动控制时不用来回切换）与
+**参数 / 配置**（参数表 + 折叠起来的备份/恢复/恢复出厂）。**固件升级**在顶栏右上角的
+灰色小按钮里（用得少，不进标签栏）。日志栏固定高度、内部滚动。
+
+| 区域 | 内容 |
+| --- | --- |
+| **控制台 · 左：运动** | 模式（CSP / CSV / 转矩 / 电流）、目标、限幅、下发频率、使能/失能/运行/停止/急停；**实时参数卡**（`pos_gain` / `vel_gain` / `vel_integrator_gain` / `pos_ff_gain` / `i_max` / `v_max` / `vel_ramp_rate` / `accel_limit` / `decel_limit` / `can_timeout` / `input_mode`）改完**立即生效**（这些端点直接指向设备的配置变量，不需要失能；要固化再点「保存到 flash」）；反馈卡显示位置/速度/电流/模式/错误/温度 |
+| **控制台 · 右：监视** | 勾选任意可读参数 → 周期采样（默认 50 Hz）→ 实时表格 + 每条序列独立量程的 canvas 泳道图（10 s/30 s/60 s/5 min），可导出 CSV |
+| **参数 / 配置** | 按 `config/telemetry/timing/system/action` 分组；搜索（名字+中文说明）、只看可写；展开即读；编辑后写回并显示真实值（限幅会体现）；动作端点只渲染成按钮（读动作=执行，所以永不进刷新路径），危险动作二次确认并显示 `require` 前置条件；`persist` 有标记；下方折叠区是**备份 / 恢复 / 恢复出厂** |
+| **固件**（顶栏小按钮） | CAN OTA（`.bin`/`.hex`、擦除页列表、写入、回读校验、GO）+ 变砖恢复（连续 SYNC 等 200 ms 握手窗口） |
+
+急停按钮常驻顶栏：向 `0xFF` 广播 `0xC0`，锁 `FAULT_ESTOP` 并关栅极（之后要清故障才能再使能）。
+
+### 运动中的目标与参数都是"活的"
+
+- **目标不用重启循环**：开始下发后，每一拍都从界面重新读目标位置/速度/转矩/电流和限幅，
+  转着的时候直接改输入框，下一拍（默认 50 Hz → 20 ms）就按新目标下发。
+  改「下发频率」也是立刻按新频率重排定时器。
+- **使能/失能按钮跟着设备的真实状态**（心跳 `axisState == 8`，没有心跳时看 MIT 响应的
+  `mode 4..7`）：使能后「使能」变灰、「失能」变亮，反之亦然；设备自己回菜单/进故障时
+  （反馈持续 >2.5 s 不在闭环）会自动停发控制帧并在日志里说明。
+- **控制模式和输入整形必须配套**，切换模式时自动纠正 `config.input_mode`：
+
+  | 模式 | 允许的 `input_mode` | 不在范围内时改成 |
+  | --- | --- | --- |
+  | CSP | 1 / 3 / 5（直通 / 位置滤波 / 梯形轨迹） | 3 |
+  | CSV | 1 / 2（直通 / 速度斜坡） | 2 |
+  | 转矩 / 电流 | 1 / 6（直通 / 力矩斜坡） | 6 |
+
+  搞错的后果是"目标给了但环不跟"：CSP 配 0/2 时位置环拿不到设定值，CSV 配 3/5 时
+  速度设定被位置滤波糊掉。规则在 `js/core/motion.js` 的 `INPUT_MODE_RULES` /
+  `pickInputMode()`（`tests/motion.test.mjs` 覆盖），UI 只是调用它。
+
+### CSP 的位置是**绝对**量（最容易踩的坑）
+
+固件 `cb_apply_pos_values()` 把帧里的角度直接当作 `p_des`（输出轴 rad），
+**原点由 `action.zero` 决定**。实测这台关节的绝对位置可以离零很远（例如 70 圈），所以：
+
+- 连上 / 使能时会自动把目标**播种**成实测位置（`目标=当前位置` 按钮同义），
+  避免"一按运行就狂转"；
+- 提供相对**点动**按钮（±1° / ±10° / ±1 圈），在当前目标上递增；
+- 目标旁边实时显示"当前 x 圈，差 ±y rad"；差超过 20 圈时运行前会二次确认；
+- `config.p_max`/`config.p_min` **都为 0 时表示不限位**，界面明确写"软限位关闭（行程不限）"，
+  不会拿 MIT 的 12.5 rad 冒充行程——早期版本在量程提示里这么写，让人以为 0.25 圈是
+  "附近的合法目标"，实际离当前位置 70 圈。这就是"CSP 不按目标转、找不到规律"的
+  真正原因：外环和帧格式都是对的（`tests/csp_probe.mjs` 在真机上 +0.05 圈精确走到），
+  错的是"目标该填多少"的默认值。
+
+## OTA 的硬限制（务必先读）
+
+- 控制器一进 OpenBootloader，它自己的 USB CDC 就从系统里消失，**升级只能通过独立的
+  CANable/适配器**（拓扑②）。UI 会在确认框里说明；如果串口消失了，页面会报错并提示。
+- 只擦写 App 区（`0x08008000..0x0807BFFF`）；两页配置（参数/零点/标定 LUT）不会被擦。
+- 镜像范围在浏览器里先校验（低于 App 基址或碰到配置页直接拒绝）。
+- 变砖恢复：适配器保持 500 kbit/s 连续发 SYNC，点「开始恢复」后给板子上电/复位。
+- **擦除/写入/回读都会"重新握手 + 重试"**（与 `rmc/ota.py` 的 `_erase_with_retry` /
+  `_write_chunk` / `_verify_chunk` 对齐）：台架实测刚进 bootloader 的第一个 erase 经常
+  ACK 超时并把 bootloader 踢出升级模式，只重试首次 SYNC 是不够的。擦除失败默认重试 3 次。
+- 升级失败（或中途取消）也会把适配器速率**切回原值**，不会把它留在 500 kbit/s。
+
+## 部署到网站服务器
+
+站点根目录就是 `tools/rmc/web/`，纯静态：
+
+```bash
+rsync -a --delete tools/rmc/web/ user@server:/var/www/rmc-web/
+```
+
+- **Nginx 样例**：[deploy/nginx.conf](deploy/nginx.conf)（HTTP→HTTPS、`.mjs` 的 MIME、gzip、缓存）。
+  **必须 HTTPS**，否则浏览器不给 WebSerial 权限。
+- **Docker**（本机或已有 TLS 反代后面）：
+  ```bash
+  cd tools/rmc/web
+  docker build -t rmc-web -f deploy/Dockerfile .
+  docker run --rm -p 8080:80 rmc-web        # http://localhost:8080
+  # 或：cd deploy && docker compose up -d
+  ```
+- `.mjs`/`.js` 必须是 `text/javascript`/`application/javascript`，否则 ES module 被拒。
+- 页面没有任何凭证；串口权限完全由浏览器的用户手势 + 站点权限控制。谁能打开页面，
+  谁就能控制接在他自己电脑上的总线（站点本身不接触硬件）。要限制访问在反向代理层加认证即可。
+
+## 真机排障（2026-12-10 实测结论）
+
+用一台 `VID_16D0&PID_117E` 的 canable2 适配器 + 控制器（节点 1）实测，踩到两个坑，
+现在的实现已经兼容，但换适配器/固件时要记得：
+
+1. **各家 SLCAN 固件对"命令应答"的做法不一致。**
+   本工程固件（`Core/Src/slcan.c`）对 `V/S/Y/M/A/O/C` 都回一个 `\r`；而
+   **canable2-fw 只对 `V` 回一行 git 横幅**（`fbe82a6-dirty https://…/canable2-fw.git`，
+   不是 `V1.0.0`），`S8`/`O`/`C` **一个字节都不回**。
+   所以 `slcan.js` 把所有命令都按"可选应答"处理：收到 `BEL` 一定报错（速率/协议不匹配），
+   没收到就继续；连通性由**描述符下载**来证明。日志里会打印实际拿到的横幅，方便判断是哪块板子。
+2. **被中断的描述符下载会让固件继续往后推流。**
+   固件 `cb_desc_active` 只有在 `offset >= len` 或新请求到来时才清；主机中途断开后，
+   它每毫秒继续往 USB 推剩下的帧（最多把 TX 环塞满）。所以网页端发新请求前会**清收件箱**，
+   并且**只接受形如 `[00 00][len u32 LE][crc u16 LE]` 的元数据帧**，把旧流的残留帧丢掉。
+3. **描述符是一串连续的帧**（27 KB ≈ 4.6 k 帧，2 帧/ms）。一帧一注册等待器会在
+   "等第一帧 → 注册下一个"的空窗里把同一个串口块里的后续帧全丢掉，所以
+   `bus.js` 用**收件箱**（未匹配的帧先存着，`waitFor` 先查收件箱）。
+
+真机自检（不需要浏览器，也不改设备状态）：
+
+```bash
+node tools/rmc/web/tests/real_device_smoke.mjs COM7
+# 打开 → 描述符 → device.info() → 把 config.i_max 写回原值 → 监听 2 s 统计节点/心跳
+# RAW=1 环境变量可打印原始帧
+```
+
+上面这台设备的期望输出：`310 个 endpoint，CRC 0x0F3A`、`fw 1.1.4.1`、`hw 4.2.89`、
+`config.i_max 12 → 写回 12`、`节点 1：20 帧，心跳 state=1`。
+
+只想看配置时可以：
+
+```bash
+node tools/rmc/web/tests/probe_config.mjs COM7   # 只读，打印运动相关配置
+node tools/rmc/web/tests/csp_probe.mjs COM7 0.05 10 2   # ⚠ 会动电机：+0.05 圈、10 RPM、2 A
+```
+
+## 参数元数据（中文说明）
+
+设备描述符必须是纯 ASCII（JointSDK 解析器不支持 `\uXXXX`），所以 `params.json` 里的中文
+`brief`/`require` 单独生成一份：
+
+```bash
+make web-meta          # -> tools/rmc/web/data/params_meta.json
+make check             # 校验它是否最新（改了 params.json 必须重新生成）
+```
+
+缺这个文件页面也能用，只是没有中文说明和"前置条件"提示。
+
+## 测试
+
+```bash
+cd tools/rmc/web && node --test     # 或 make hosttest-web
+```
+
+38 项，零依赖（Node 18+ 的 `node:test`）：
+
+- `crc16` / 29-bit ID / SLCAN 行编解码 / 参数类型编解码（与 Python `rmc` 的固定向量比对）；
+- 描述符分片（正常 / 重复帧 / 丢帧重试 / CRC / **整块突发投递**）、`>4` 字节读写分段、写后读回；
+- 总线事务队列：并发读不串台、超时、seq 迟到应答、收件箱；
+- 假设备端到端（描述符→读写→动作→备份/恢复→扫描→运动）；
+- OTA：`.bin`/`.hex` 解析、页计算与范围拒绝、对假 bootloader 的完整升级与校验失败路径、变砖恢复；
+- WebSerial 胶水层（内存流模拟）：`V/S8/O` 握手、`T` 帧收发、BEL、断线、FD 的 `Y` 命令、
+  **只回 V 的适配器也能打开**；
+- 运动语义：软限位 0/0 时 `loadRanges()` 报告"不限位"，配了限位时按实测报告；
+  **运行中改目标立即生效**（`startLoop` 收函数）、模式↔输入整形配套规则、闭环反馈判定；
+- 前端源文件必须是合法 UTF-8（防止批量文本替换把中文写坏）。
+
+真机验收（维护者台架）：先 `node tools/rmc/web/tests/real_device_smoke.mjs COMx` 打通传输，
+`node tools/rmc/web/tests/csv_live_probe.mjs COMx` 验"转着改目标"（使能 → CSV 20 RPM →
+改 -20 RPM → 停止失能），再在网页里读参数树 → 改一个参数并保存 → 监视页曲线 →
+使能后点动几度、CSP 小目标 → 急停 → 用独立 CANable 做一次等价于 `rmc flash` 的网页升级并核对版本。
+
+## 目录
+
+```
+index.html / app.css / serve.py / package.json
+js/core/    crc, cb(协议常量/编解码), slcan_codec, slcan(WebSerial), bus(事务队列+收件箱),
+            endpoint(描述符/读写/动作), device, scan, motion, ota, mock(假设备)
+js/ui/      motion(控制台左), monitor(控制台右), tree(参数+备份), backup, firmware, chart, dom
+js/state.js js/main.js
+data/params_meta.json         # make web-meta 生成
+deploy/     nginx.conf / nginx-docker.conf / Dockerfile / docker-compose.yml
+tests/      *.test.mjs（node:test）+ bridge.py / real_device_smoke.mjs / csv_live_probe.mjs /
+            probe_config.mjs / csp_probe.mjs
+```
+
+## 排障
+
+| 现象 | 原因 / 处理 |
+| --- | --- |
+| 点「选择串口」没反应 / 提示不支持 | 不是 Chrome/Edge，或页面不是 https/localhost（`127.0.0.1` 也算安全上下文） |
+| 以前会报「SLCAN 命令 S8 没有回应」 | 已修：canable2-fw 只回 `V` 的横幅，`S/O/C` 无应答，现在按可选应答处理 |
+| 速率填错报了 BEL，改对速率还是连不上 | 已修：`open()` 失败会释放串口/reader/writer，可以直接重连（以前要拔线或刷新页面） |
+| 顶栏「急停」之后电机还在按旧目标跑 | 已修：全局急停先 `stopLoop()` 再广播 `0xC0`；设备离开闭环 >2.5 s 也会自动停发 |
+| `O` 被 BEL | 页面速率 ≠ `config.can_baud`，或 `config.can_prot` 不是 1（CYBERBEAST） |
+| 打开成功但描述符请求超时 | 节点号不对（先扫描）、接线/120 Ω 终端、速率不匹配、`config.can_prot` 不是 1；若 `config.usb_proto=0`（native）这个 CDC 口根本不是 SLCAN |
+| 刚中断过一次下载，之后一直读不到描述符 | 固件会继续推旧流，页面已按"只认元数据帧 + 清收件箱"处理；仍失败时把适配器拔插一次再连 |
+| 打开页面一片空白、控制台报模块 MIME | 服务器把 `.js/.mjs` 发成了 `text/plain`（Windows 注册表常见）；用 `serve.py` 或按 `deploy/nginx.conf` 配 MIME |
+| CSP 一运行就朝奇怪的方向跑 | 位置是**绝对**的，原点由 `action.zero` 决定；先点「目标=当前位置」或点动按钮，别直接填 0 |
+| 实时参数改了没反应 | 那些端点没有 `require`，改完立即生效；若显示 `EP_ERR_STATE`/错误，读 `<端点>` 确认当前值；`config.gr`/`kt` 这类要求门极关闭 |
+| 升级中途串口消失 | 你连的是控制器自带的 CDC 口；OTA 必须用独立适配器 |
+| 急停后不能动 | `FAULT_ESTOP` 是锁存故障：先清故障/复位，再使能 |
+| 静止时速度读数抖 | 正常：那是编码器量化 + 固件测速窗口；用监视页看 `telemetry.velocity` 的统计而不是单点 |
