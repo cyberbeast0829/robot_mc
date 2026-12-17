@@ -138,7 +138,7 @@
  * ADC_DIFF_SPAN is the PGA output swing that the 4096 codes cover.  The PGA
  * output range is +-VREF/2 (3.3 V differential, code 2048 = 0 A), so one count
  * is ADC_DIFF_SPAN/4096 at the ADC and the measurable range is +-2048 counts:
- *     +-2048 * 0.0134277 A = +-27.5 A at gain 12 (was +-20.6 A at gain 16)
+ *     +-2048 * 0.0201416 A = +-41.25 A at gain 8 (was +-27.5 A at gain 12)
  * Do NOT additionally halve ADC_DIFF_SPAN - that makes the ADC saturate at
  * half the PGA range (it did, once: 0.0067139 A/count instead of 0.0134277).
  *
@@ -152,7 +152,8 @@
  *     <n>:       1    2    4    8   12    16    24    32
  *     actual:  0.5    1    2    4    6     8    12    16
  * code 7 (32_DIFF_64) is the old board -> I_SCALE = 0.01007080078125 A/count;
- * code 6 (24_DIFF_48) is this board      -> I_SCALE = 0.013427734375 A/count.
+ * code 6 (24_DIFF_48) was CBA04          -> I_SCALE = 0.013427734375 A/count;
+ * code 5 (16_DIFF_32) is this board      -> I_SCALE = 0.0201416015625 A/count.
  * Changing the gain means editing pga.c AND PGA_GAIN_CODE here - pga.c has a
  * _Static_assert on PGA_GAIN_CODE so the two cannot drift apart.
  * Verify the absolute gain against a measured phase current before raising
@@ -200,10 +201,10 @@
  * 再往上加的部分是器件正向压降（见 docs/DEV.md "死区补偿"）。 */
 #define DT					.000025f		// Loop period
 /* 硬件版本（system.hw_version_*；CYBERBEAST 的 QUERY_DEVICE_INFO 也报这组值）。
- * 本板 CBL98（4.2.98）。换板/改版必须同步这三行 —— 上位机靠它区分引脚与量程。 */
+ * 本板 CBL97（4.2.97）。换板/改版必须同步这三行 —— 上位机靠它区分引脚与量程。 */
 #define HW_VERSION_MAJOR	4
 #define HW_VERSION_MINOR	2
-#define HW_VERSION_VARIANT	98
+#define HW_VERSION_VARIANT	97
 /* dq 电压指令 → 物理伏特：svm() 把 dq 电压按 v_scale = v_bus*(DTC_MAX-DTC_MIN)*sqrt(1/3)
  * 归一化，所以 1 个指令单位 = 0.5/((DTC_MAX-DTC_MIN)*sqrt(1/3)) 伏。
  * 标定（calibration.c 的 CAL_V_PER_CMD）和母线功率估算（foc.c 的 i_bus）共用它，
@@ -219,10 +220,10 @@
 											// default 0 = off) - see check_faults()
 
 /* Conservative limit for the 5 mOhm board.  The PGA output range (+-VREF/2)
- * saturates 2048 counts from zero, i.e. at +-27.5 A with the gain above, and a
+ * saturates 2048 counts from zero, i.e. at +-41.25 A with the gain above, and a
  * saturated reading can never exceed the OC threshold - so
  * I_OC_FAULT_FACTOR * I_MAX_LIMIT must stay below that (30 A -> 36 A trip =
- * ~1341 counts, ~65 % of the 2048-count span; the old 10 A -> 15 A was ~1117).
+ * ~1781 counts, ~87 % of the 2048-count span).
  * Raising this further requires checking both the analogue sense range and the
  * power-stage / shunt ratings. */
 #define I_MAX_LIMIT			30.0f			// Hard upper bound for I_MAX (A)

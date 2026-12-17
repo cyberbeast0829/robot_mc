@@ -152,7 +152,7 @@ void config_apply_defaults(void){
 	V_MIN = -65.0f;
 	KP_MAX = 500.0f;
 	KD_MAX = 5.0f;
-	GR = 20.25f;
+	GR = 36.0f;
 	KT = 1.0f;
 	PPAIRS = 11.0f;
 	R_PHASE = 0.0f;
@@ -173,15 +173,15 @@ void config_apply_defaults(void){
 	L_D = 9.5e-05f;
 	L_Q = 0.000124f;
 	POS_GAIN = 15.0f;
-	VEL_GAIN = 3.5f;
-	VEL_INTEGRATOR_GAIN = 63.0f;
+	VEL_GAIN = 11.982f;
+	VEL_INTEGRATOR_GAIN = 215.676f;
 	POS_FF_GAIN = 1.0f;
 	ACCEL_LIMIT = 200.0f;
 	POS_ERROR_FAULT = 0.0f;
 	PLL_BW = 3000.0f;
 	VEL_LOOP_PRESCALER = 5;
 	POS_LOOP_PRESCALER = 2;
-	INERTIA = 0.00807143f;
+	INERTIA = 0.0384678f;
 	OMEGA_C = 450.0f;
 	TUNE_MARGIN = 2.33168f;
 	CAN_TDC = -1;
@@ -226,7 +226,7 @@ void config_apply_defaults(void){
 	MIT_TAU_MAX = 13.0f;
 	DT_COMP = 0.008f;
 	DT_COMP_TOL = 0.5f;
-	FRIC_COULOMB = 0.1f;
+	FRIC_COULOMB = 0.15f;
 	FRIC_VISCOUS = 0.0f;
 	FRIC_EPS = 0.02f;
 	VEL_EST_NOISE = 0.004f;
@@ -286,7 +286,7 @@ void config_apply_limits(void){
 	if(KP_MAX < 0.0f){KP_MAX = 0.0f;}
 	if(!isfinite(KD_MAX)){KD_MAX = 5.0f;}
 	if(KD_MAX < 0.0f){KD_MAX = 0.0f;}
-	if(!isfinite(GR)){GR = 20.25f;}
+	if(!isfinite(GR)){GR = 36.0f;}
 	if(GR < 0.001f){GR = 0.001f;}
 	if(!isfinite(KT)){KT = 1.0f;}
 	if(KT < 0.0001f){KT = 0.0001f;}
@@ -323,10 +323,10 @@ void config_apply_limits(void){
 	if(!isfinite(POS_GAIN)){POS_GAIN = 15.0f;}
 	if(POS_GAIN < 0.0f){POS_GAIN = 0.0f;}
 	if(POS_GAIN > 1000.0f){POS_GAIN = 1000.0f;}
-	if(!isfinite(VEL_GAIN)){VEL_GAIN = 3.5f;}
+	if(!isfinite(VEL_GAIN)){VEL_GAIN = 11.982f;}
 	if(VEL_GAIN < 0.0f){VEL_GAIN = 0.0f;}
 	if(VEL_GAIN > 2000.0f){VEL_GAIN = 2000.0f;}
-	if(!isfinite(VEL_INTEGRATOR_GAIN)){VEL_INTEGRATOR_GAIN = 63.0f;}
+	if(!isfinite(VEL_INTEGRATOR_GAIN)){VEL_INTEGRATOR_GAIN = 215.676f;}
 	if(VEL_INTEGRATOR_GAIN < 0.0f){VEL_INTEGRATOR_GAIN = 0.0f;}
 	if(VEL_INTEGRATOR_GAIN > 200000.0f){VEL_INTEGRATOR_GAIN = 200000.0f;}
 	if(!isfinite(POS_FF_GAIN)){POS_FF_GAIN = 1.0f;}
@@ -345,7 +345,7 @@ void config_apply_limits(void){
 	if(VEL_LOOP_PRESCALER > 100){VEL_LOOP_PRESCALER = 100;}
 	if(POS_LOOP_PRESCALER < 1){POS_LOOP_PRESCALER = 1;}
 	if(POS_LOOP_PRESCALER > 100){POS_LOOP_PRESCALER = 100;}
-	if(!isfinite(INERTIA)){INERTIA = 0.00807143f;}
+	if(!isfinite(INERTIA)){INERTIA = 0.0384678f;}
 	if(INERTIA < 0.0f){INERTIA = 0.0f;}
 	if(INERTIA > 100.0f){INERTIA = 100.0f;}
 	if(!isfinite(OMEGA_C)){OMEGA_C = 450.0f;}
@@ -447,7 +447,7 @@ void config_apply_limits(void){
 	if(!isfinite(DT_COMP_TOL)){DT_COMP_TOL = 0.5f;}
 	if(DT_COMP_TOL < 0.01f){DT_COMP_TOL = 0.01f;}
 	if(DT_COMP_TOL > 5.0f){DT_COMP_TOL = 5.0f;}
-	if(!isfinite(FRIC_COULOMB)){FRIC_COULOMB = 0.1f;}
+	if(!isfinite(FRIC_COULOMB)){FRIC_COULOMB = 0.15f;}
 	if(FRIC_COULOMB < 0.0f){FRIC_COULOMB = 0.0f;}
 	if(FRIC_COULOMB > 10.0f){FRIC_COULOMB = 10.0f;}
 	if(!isfinite(FRIC_VISCOUS)){FRIC_VISCOUS = 0.0f;}
