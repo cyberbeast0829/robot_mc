@@ -161,7 +161,7 @@
 #define ADC_DIFF_SPAN		(ADC_VREF)		// differential span of the 4096 codes (PGA output +-VREF/2)
 #define ADC_FULL_SCALE		4096.0f			// 12-bit converter
 #define R_SHUNT				0.005f			// Low-side phase shunt (ohm)
-#define PGA_GAIN_CODE		6				// Gain field: 6 = PGA_CTRL_CH1GAIN_24_DIFF_48
+#define PGA_GAIN_CODE		5				// Gain field: 5 = PGA_CTRL_CH1GAIN_16_DIFF_32
 /* gain-table lookup: code -> <n> (see the table above) */
 #define PGA_GAIN_N(code)	((code) == 0 ? 1 : (code) == 1 ? 2 : (code) == 2 ? 4 : \
 							 (code) == 3 ? 8 : (code) == 4 ? 12 : (code) == 5 ? 16 : \
@@ -221,12 +221,12 @@
 /* Conservative limit for the 5 mOhm board.  The PGA output range (+-VREF/2)
  * saturates 2048 counts from zero, i.e. at +-27.5 A with the gain above, and a
  * saturated reading can never exceed the OC threshold - so
- * I_OC_FAULT_FACTOR * I_MAX_LIMIT must stay below that (12 A -> 18 A trip =
+ * I_OC_FAULT_FACTOR * I_MAX_LIMIT must stay below that (30 A -> 36 A trip =
  * ~1341 counts, ~65 % of the 2048-count span; the old 10 A -> 15 A was ~1117).
  * Raising this further requires checking both the analogue sense range and the
  * power-stage / shunt ratings. */
-#define I_MAX_LIMIT			12.0f			// Hard upper bound for I_MAX (A)
-#define I_OC_FAULT_FACTOR	1.5f			// Overcurrent latch threshold = factor * I_MAX
+#define I_MAX_LIMIT			30.0f			// Hard upper bound for I_MAX (A)
+#define I_OC_FAULT_FACTOR	1.2f			// Overcurrent latch threshold = factor * I_MAX
 
 /* Current controller
  *

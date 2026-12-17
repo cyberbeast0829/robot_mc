@@ -14,7 +14,7 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.i_bw` | 1 | float | rw | Hz | 100.0 .. 4000.0 | 2000.0 | 是 | 电流环目标穿越频率（Hz）：P/I 增益由标定的 config.r_phase / config.l_d / config.l_q 与 V_PER_CMD 推导（极点对消），与电机无关，写入后立即重算、无需重启（未标定 r_phase=0 时退回编译期常量）。实际穿越约 0.78×（2 拍 ADC→占空比延迟）；台架实测（d 轴，36.8 V）：1000→776 Hz/PM 79°，2000→1544 Hz/PM 68°，4000→3032 Hz/PM 48° |
 | `config.dt_comp` | 266 | float | rw |  | 0.0 .. 0.012 | 0.008 | 是 | 死区补偿强度：每桥臂注入的**占空比当量** Ve/v_bus（0 = 关闭）。硬件死区 = tim.c 的 DeadTime 20 tick / 一个周期 6000 tick = 0.00333；出厂默认 0.008 是本板实测的**死区 + 器件压降合计当量**（换功率板/FET 必须按 docs/DEV.md 的 d 轴静态 V/I 拟合重测：把截距 V0 压到 ≈0 的取值）。与母线电压无关，母线波动时自动跟随，中断里不读 v_bus、不做除法。⚠ 不要为了补得更干净往上加：实测 0.012 零电流残差就翻倍，≥0.016 会把死区翻成反向增益（低偏置 ∠L 从 −90° 跳到 +96°）、在零电流处起极限环，所以上限钳在 0.012。算法与符号约定见 Core/Inc/dtc_comp.h |
 | `config.dt_comp_tol` | 267 | float | rw | A | 0.01 .. 5.0 | 0.5 | 是 | 死区补偿的符号平滑宽度（A）：\|i\| < tol 时补偿量随电流线性过渡到 0，避免相电流过零时补偿来回跳变。**必须大于采样时刻的电流纹波幅值**，否则符号每拍翻转、补偿自己变成扰动源（本机 36.8 V 时实测：0.2 A → 近零电流残差 ×10、低偏置穿越 857 Hz；0.5 A → 残差正常、穿越 1097 Hz；1.0/2.0 A 又把补偿稀释成 765/652 Hz）。默认 0.5 |
-| `config.i_max` | 2 | float | rw | A | 0.0 .. `I_MAX_LIMIT` | I_MAX_LIMIT | 是 | 相电流限幅（硬上限 12A，即 hw_config.h 的 I_MAX_LIMIT；出厂默认 = 该上限）。过流锁存阈值 = 1.5×该值（18 A），仍低于 ±27.5 A 的采样饱和点 |
+| `config.i_max` | 2 | float | rw | A | 0.0 .. `I_MAX_LIMIT` | I_MAX_LIMIT | 是 | 相电流限幅（硬上限 30A，即 hw_config.h 的 I_MAX_LIMIT；出厂默认 = 该上限）。过流锁存阈值 = 1.2×该值（36 A） |
 | `config.i_fw_max` | 3 | float | rw | A | 0.0 .. 33.0 | 0.0 | 是 | 弱磁电流上限 |
 | `config.i_max_cont` | 4 | float | rw | A | 0.0 .. 40.0 | 14.0 | 是 | 连续电流上限 |
 | `config.i_cal` | 5 | float | rw | A | 0.0 .. 20.0 | 5.0 | 是 | 标定电流（编码器/R/L/Ld-Lq/磁链共用；测量时限制在 i_max 以内） |
@@ -26,9 +26,9 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.v_min` | 11 | float | rw | rad/s | ≤ 0.0 | -65.0 | 是 | 速度设定值下限（通常由 v_max 联动，也可单独写入以便备份恢复） |
 | `config.kp_max` | 12 | float | rw |  | ≥ 0.0 | 500.0 | 是 | 位置增益上限 |
 | `config.kd_max` | 13 | float | rw |  | ≥ 0.0 | 5.0 | 是 | 速度增益上限 |
-| `config.pos_gain` | 136 | float | rw | (rad/s)/rad | 0.0 .. 1000.0 | 20.0 | 是 | CSP 位置环 P 增益（输出轴）。位置误差 × 该值 = 速度指令；0 表示位置环只剩帧间前馈（要完全关闭请把 pos_ff_gain 也设 0）。默认 20 配 accel_limit 200（2026-11-16 台架：0.2/0.5/1 rad 阶跃过冲 0.4/0.1/0.1%）；按 ω_c/30 的解析值是 15，只在 accel_limit 很小时才合适 |
-| `config.vel_gain` | 137 | float | rw | A/(rad/s) | 0.0 .. 2000.0 | 1.397 | 是 | CSV/CSP 速度环 P 增益（电机端安培 / 输出轴角速度）；0 时速度环只剩积分器（要完全关闭请把 vel_integrator_gain 也设 0）。2026-11-16 台架按 pll_bandwidth 3000 定：P-only 5 rad/s 阶跃过冲 1.0→2.4%、1.4→15%、2.23→38% |
-| `config.vel_integrator_gain` | 138 | float | rw | A/(rad/s)/s | 0.0 .. 200000.0 | 25.152 | 是 | 速度环 I 增益；消掉重力/摩擦下的稳态速度误差（抗饱和：输出限幅时积分按 0.99 衰减）。默认 = vel_gain×18（ω_i ≈ 18 rad/s，再大低速会 stick-slip） |
+| `config.pos_gain` | 136 | float | rw | (rad/s)/rad | 0.0 .. 1000.0 | 15.0 | 是 | CSP 位置环 P 增益（输出轴）。位置误差 × 该值 = 速度指令；0 表示位置环只剩帧间前馈（要完全关闭请把 pos_ff_gain 也设 0）。默认 15（ω_c/30；2026-12-17 台架 CBA04、GR 20.25 按 action.tune_gains 得出） |
+| `config.vel_gain` | 137 | float | rw | A/(rad/s) | 0.0 .. 2000.0 | 3.5 | 是 | CSV/CSP 速度环 P 增益（电机端安培 / 输出轴角速度）；0 时速度环只剩积分器（要完全关闭请把 vel_integrator_gain 也设 0）。默认 3.5 按 action.tune_gains（CBA04、GR 20.25、ω_c 450、tune_margin 2.33168）得出；低速 1 RPM 需要比纯惯量公式更硬的环才能压住 stick-slip |
+| `config.vel_integrator_gain` | 138 | float | rw | A/(rad/s)/s | 0.0 .. 200000.0 | 63.0 | 是 | 速度环 I 增益；消掉重力/摩擦下的稳态速度误差（抗饱和：输出限幅时积分按 0.99 衰减）。默认 = vel_gain×18（ω_i ≈ 18 rad/s，再大低速会 stick-slip） |
 | `config.pos_ff_gain` | 139 | float | rw |  | 0.0 .. 2.0 | 1.0 | 是 | CSP 帧间速度前馈系数（指令差分的比例）；1.0 = 全前馈，0 = 关闭 |
 | `config.accel_limit` | 140 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 200.0 | 是 | 速度设定值的**加速**斜率限制（输出轴），input_mode=2 时生效；TRAP_TRAJ（5）优先用自己的 config.trap_accel_limit。0 = 关闭。非零默认值能在指令阶跃时压住电流冲击，对稳态无影响。⚠ 它同时也是 CSP 不过冲的前提：50 时 1 rad 阶跃过冲 4.8%、2 rad 22.9%，200 时降到 0.1% / 1.5%（2026-11-16 台架） |
 | `config.decel_limit` | 181 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 200.0 | 是 | 速度设定值的**减速**斜率限制（输出轴）；0 = 与 accel_limit 相同（不单独限制）。input_mode=2 时生效 |
@@ -53,12 +53,12 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.stall_err_min` | 305 | float | rw | rad/s | 0.0 .. 200.0 | 0.15 | 是 | 绝对速度误差下限（输出轴），防止低速时相对门限落进测速噪声。本机 σ≈0.044 rad/s，建议 >=3σ |
 | `config.stall_i_frac` | 306 | float | rw |  | 0.0 .. 1.0 | 0.85 | 是 | 实测电流幅值 \|I\| 达到电流上限的这个比例才算“在出力”（MTPA/弱磁会把电流分到 Id，所以不用 \|i_q\|）。分母用帧内/配置的电流上限，不含温度降流（降流时不能把正常限流当成堵转） |
 | `config.pll_bandwidth` | 142 | float | rw | rad/s | 20.0 .. 5000.0 | 3000.0 | 是 | 编码器速度 PLL 带宽（速度环/位置环的反馈来源）；越大相位滞后越小、噪声越大。这是速度环真正的瓶颈：P-only 自激频率随它走（1k/2k/4k/5k → 109/157/206/224 Hz）。默认 3000（约 477 Hz）：2000 时 vel_gain 2.23 的 5 rad/s 阶跃过冲 52%，3000 降到 38% 而静止电流噪声只从 0.088 涨到 0.103 A |
-| `config.inertia` | 151 | float | rw | kg·m^2 | 0.0 .. 100.0 | 0.000996 | 是 | 输出端惯量（关节折算值）。可由 action.measure_inertia 测得（只写 RAM，不自动保存）；用于推荐增益与 pos_error_fault。0 = 未知。默认 0.000996 来自 2026-11-16 台架（GR 9、KT 0.0335）；2026-11-06 同一台架测得 0.000865~0.000967（极差 11%、σ 3.7%） |
+| `config.inertia` | 151 | float | rw | kg·m^2 | 0.0 .. 100.0 | 0.00807143 | 是 | 输出端惯量（关节折算值）。可由 action.measure_inertia 测得（只写 RAM，不自动保存）；用于推荐增益与 pos_error_fault。0 = 未知。默认 0.00807143 来自 2026-12-17 台架（CBA04、GR 20.25） |
 | `config.omega_c` | 159 | float | rw | rad/s | 50.0 .. 1200.0 | 450.0 | 是 | action.tune_gains 的目标穿越频率：决定算出来的 vel_gain / pos_gain 有多激进。受延迟限制，超过约 1000 rad/s 实际是在跟延迟赛跑，建议 300~600 起步 |
-| `config.tune_margin` | 160 | float | rw | x | 0.2 .. 5.0 | 0.94 | 是 | action.tune_gains 对速度环增益的放大系数。线性公式给的是惯性主导时的值，摩擦/齿隙大的关节要放大；只放大速度环，pos_gain 不受影响。1 = 纯公式。2026-11-16 台架（GR 9、pll_bandwidth 3000、P-only 5 rad/s 阶跃）：0.94 给出 vel_gain 1.40（过冲 15%）、1 rad/s 带输入整形过冲 5%、稳态误差 0.05%；P-only 扫描：vel_gain 1.0→2.4%、1.3→7.3%、1.6→20%、2.23→38%（= margin 1.5 那档），再高就是把速度反馈噪声直接放大成电流噪声 |
+| `config.tune_margin` | 160 | float | rw | x | 0.2 .. 5.0 | 2.33168 | 是 | action.tune_gains 对速度环增益的放大系数。线性公式给的是惯性主导时的值，摩擦/齿隙大的关节要放大；只放大速度环，pos_gain 不受影响。1 = 纯公式；再高就是把速度反馈噪声直接放大成电流噪声。本机 CBA04（GR 20.25）取 2.33168，使 vel_gain = 3.5、vel_integrator_gain = 63，1 RPM 的速度波动才能稳定低于 1% |
 | `config.vel_loop_prescaler` | 143 | int32 | rw |  | 1 .. 100 | 5 | 是 | 速度环分频：控制环 40 kHz / 该值 = 速度环频率（默认 5 → 8 kHz）；1 = 全速 40 kHz |
 | `config.pos_loop_prescaler` | 144 | int32 | rw |  | 1 .. 100 | 2 | 是 | 位置环分频：速度环 / 该值 = 位置环频率（默认 2 → 4 kHz）；位置环只在速度环执行的拍里执行 |
-| `config.gr` | 14 | float | rw |  | ≥ 0.001 | 9.0 | 是 | 减速比：转子圈 / 输出圈（门极关闭时才允许写）。CBL89 + MZW55 实测 9.0 |
+| `config.gr` | 14 | float | rw |  | ≥ 0.001 | 20.25 | 是 | 减速比：转子圈 / 输出圈（门极关闭时才允许写） |
 | `config.kt` | 15 | float | rw | N-m/A | ≥ 0.0001 | 1.0 | 是 | 转矩常数（标定得出；门极关闭时才允许写） |
 | `config.ppairs` | 16 | float | rw |  | 1.0 .. 64.0 | 11.0 | 是 | 极对数（标定得出；门极关闭时才允许写） |
 | `config.r_phase` | 17 | float | rw | Ohm | — | 0.0 | 是 | 单相电阻（标定得出） |
@@ -84,8 +84,8 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.vbus_ov_trip` | 163 | float | rw | V | 10.0 .. 100.0 | 67.0 | 是 | 母线过压硬故障阈值；超过即锁存 FAULT_OV 并关闭门极（原编译期常量 V_BUS_FAULT） |
 | `config.vbus_uv_trip` | 164 | float | rw | V | 0.0 .. 100.0 | 0.0 | 是 | 母线欠压故障阈值（0 = 关闭）；只在门极使能时判定，并带 ~10 ms 去抖 |
 | `config.i_dc_max` | 165 | float | rw | A | 0.0 .. 100.0 | 0.0 | 是 | 母线电流软限幅（0 = 关闭）。硬件没有直流分流器，按 P=1.5·V_PER_CMD·(v_d·i_d+v_q·i_q) 估算，只做软限流、不锁故障 |
-| `config.torque_lim` | 166 | float | rw | N-m | 0.0 .. 100.0 | 3.0 | 是 | 输出端转矩上限（0 = 关闭）；与 command.t_ff / telemetry.torque 同一量纲，内部换算 i_q_lim = torque_lim/(KT·GR) |
-| `config.mit_tau_max` | 243 | float | rw | N-m | 0.0 .. 40.0 | 5.0 | 是 | 输出端力矩满量程（N·m）：MIT(0x00/0x80) 12 位力矩位域的定标，也是 command.t_ff / TORQUE / CURRENT / legacy SET_TFF 的钳位上限。0 = 沿用 I_MAX*KT*GR。⚠ 线上量程，上位机必须用同一值编解码；实际可达力矩仍受 I_MAX*KT*GR 与温度降流限制 |
+| `config.torque_lim` | 166 | float | rw | N-m | 0.0 .. 100.0 | 13.0 | 是 | 输出端转矩上限（0 = 关闭）；与 command.t_ff / telemetry.torque 同一量纲，内部换算 i_q_lim = torque_lim/(KT·GR) |
+| `config.mit_tau_max` | 243 | float | rw | N-m | 0.0 .. 40.0 | 13.0 | 是 | 输出端力矩满量程（N·m）：MIT(0x00/0x80) 12 位力矩位域的定标，也是 command.t_ff / TORQUE / CURRENT / legacy SET_TFF 的钳位上限。0 = 沿用 I_MAX*KT*GR。⚠ 线上量程，上位机必须用同一值编解码；实际可达力矩仍受 I_MAX*KT*GR 与温度降流限制 |
 | `config.fet_temp_en` | 167 | bool | rw |  | — | 1 | 是 | MOS/FET 温度保护开关（默认开，关闭时温度只上报不参与控制） |
 | `config.fet_temp_lo` | 168 | float | rw | C | 0.0 .. 200.0 | 75.0 | 是 | MOS 温度降流起点：达到该温度开始线性压低电流上限 |
 | `config.fet_temp_hi` | 169 | float | rw | C | 0.0 .. 200.0 | 95.0 | 是 | MOS 温度上限：达到该温度电流上限降为 0，再超过 5 °C 锁存 FAULT_FET_OT |
@@ -95,7 +95,7 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.pre_calibrated` | 173 | bool | rw |  | — | 0 | 是 | 电机/编码器是否已标定：false 时拒绝进入电机模式（action.calibrate 成功后自动置 1，进入标定或恢复默认时清 0；门极使能时不可写） |
 | `config.gear_teeth_first` | 195 | int32 | rw |  | 1 .. 400 | 30 | 是 | 齿轮式双编：转子（主编码器）侧齿轮齿数 T1。量程 = ±T2/(2\|T1-T2\|) 转子圈（30/27 给 ±4.5），所以要接近但不等；成比例齿数（10/9 = 20/18 = 30/27）行为相同 |
 | `config.gear_teeth_sec` | 196 | int32 | rw |  | 1 .. 400 | 27 | 是 | 齿轮式双编：副编码器（输出轴侧）齿轮齿数 T2。断电期间转子移动超过 ±T2/(2\|T1-T2\|) 圈就会差整整一个相位周期 T2/\|T1-T2\| |
-| `config.gear_sec_reversed` | 208 | bool | rw |  | — | 1 | 是 | 副编码器读数方向：false = 读数随转子正转增大；true = 随正转变小（副轴外啮合反向 / 磁铁反装），固件解算前先做 SEC_ENC_CPR-raw 镜像。CBL89 + MZW55 实测副轴反向，默认 true；改这个值后要重新 action.gear_capture |
+| `config.gear_sec_reversed` | 208 | bool | rw |  | — | 1 | 是 | 副编码器读数方向：false = 读数随转子正转增大；true = 随正转变小（副轴外啮合反向 / 磁铁反装），固件解算前先做 SEC_ENC_CPR-raw 镜像。默认 true（副轴外啮合反向）；改这个值后要重新 action.gear_capture |
 | `config.gear_zero_phase` | 198 | float | rw |  | 0.0 .. 1.0 | 0.0 | 是 | 齿轮式双编的相位参考（action.gear_capture 写入，不要手改）：标定时刻两路编码器的韦尼尔相位，上电时据此解出转子第几圈 |
 | `config.gear_zero_count` | 199 | int32 | rw |  | — | 0 | 是 | 齿轮式双编的计数参考（action.gear_capture 写入，不要手改）：标定时刻的多圈计数 turns*CPR + count_wrapped，与 gear_zero_phase 配对使用 |
 | `config.gear_ref_valid` | 200 | bool | rw |  | — | 0 | 是 | 齿轮式双编参考是否有效：true 才在上电时用副编码器恢复输出轴位置（action.gear_capture 置 1，恢复默认值清 0）。没有第二编码器的板子保持 false 即可，行为与改动前一致 |
@@ -103,19 +103,19 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.cogging_valid` | 219 | bool | rw |  | — | 0 | 是 | 齿槽补偿表是否有效（标定成功后置 1，action.cogging_reset 或恢复出厂值清 0）。手动清 0 等于停用补偿但保留表，重新 action.save 也不会再自动置 1 |
 | `config.cogging_gain` | 220 | float | rw | x | 0.0 .. 2.0 | 1.0 | 是 | 齿槽补偿缩放：1.0 = 用标定值原样前馈。偏小（0.7~0.9）更保守；大于 1 只在确认标定低估时用 |
 | `config.cogging_max` | 221 | float | rw | A | 0.0 .. 10.0 | 1.0 | 是 | 前馈电流钳位（A，0 = 不使用补偿）。用来兜住一张错误的表，正常齿槽补偿只有零点几安，取 1~2 A 足够 |
-| `config.cogging_pos_thr` | 222 | float | rw | rad | 1e-05 .. 0.01 | 0.0003 | 是 | 标定收敛阈值（输出轴 rad）：位置误差连续低于它 cogging_settle_ms 毫秒后才开始采样。建议 ≤ 半个表距 2π/(1024·GR)，本机（GR=9）约 0.0007 rad |
-| `config.fric_coulomb` | 274 | float | rw | A | 0.0 .. 10.0 | 0.0 | 是 | 库仑摩擦前馈（电机端电流 A，按输出轴速度方向施加）。取空载突破电流（action.measure_inertia 的 telemetry.inertia_break_current）。0 = 关闭，默认关 |
+| `config.cogging_pos_thr` | 222 | float | rw | rad | 1e-05 .. 0.01 | 0.0003 | 是 | 标定收敛阈值（输出轴 rad）：位置误差连续低于它 cogging_settle_ms 毫秒后才开始采样。建议 ≤ 半个表距 2π/(1024·GR)，本机（GR=20.25）约 0.0003 rad |
+| `config.fric_coulomb` | 274 | float | rw | A | 0.0 .. 10.0 | 0.1 | 是 | 库仑摩擦前馈（电机端电流 A，按输出轴速度方向施加）。取空载突破电流（action.measure_inertia 的 telemetry.inertia_break_current）的一部分；本机 CBA04 实测突破电流 0.2 A，默认取 0.1 A。0 = 关闭 |
 | `config.fric_viscous` | 275 | float | rw | A/(rad/s) | 0.0 .. 1.0 | 0.0 | 是 | 粘滞摩擦前馈：i_q_ff = fric_viscous·v_setpoint。用两个速度点的 i_q 均值差估：(i_q(v2)−i_q(v1))/(v2−v1)。0 = 关闭 |
 | `config.fric_eps` | 276 | float | rw | rad/s | 0.0001 .. 1.0 | 0.02 | 是 | 库仑前馈的过零过渡宽度：\|v\|<fric_eps 时按比例衰减，避免速度过零时电流跳变 |
 | `config.vel_est_noise` | 277 | float | rw |  | 0.0005 .. 0.05 | 0.004 | 是 | 自适应窗口测速的相对噪声目标（0.004 = 0.4%）：遥测/测量用的窗口长度按它选，越小越平滑但滞后越大。默认 0.004 |
-| `config.vel_ctrl_noise` | 281 | float | rw |  | 0.001 .. 0.2 | 0.02 | 是 | 速度环反馈（另一套窗口）的相对噪声目标：默认 0.02（300 RPM 台架实测 1.95%→1.76% 速度纹波、i_q σ 0.78→0.71 A；调到 0.01 反而更差——滞后被增益调度压掉，扰动抑制变弱）。噪声经 vel_gain 变成电流纹波，不要调得太激进 |
-| `config.dither_amp` | 282 | float | rw | A | 0.0 .. 2.0 | 0.1 | 是 | 低速 dither 幅值（q 轴电流正弦，0 = 关闭）。用于压 friction stick-slip（0.1~1 RPM 的蠕动）：幅值取库仑摩擦的 10~30%，频率远离速度环带宽 |
-| `config.dither_freq` | 283 | float | rw | Hz | 10.0 .. 5000.0 | 300.0 | 是 | 低速 dither 频率（Hz）。机械上被惯量滤掉：dv ~ dT/(J*2*pi*f)，频率越高速度扰动越小，但会引入可听噪声和铁损 |
+| `config.vel_ctrl_noise` | 281 | float | rw |  | 0.001 .. 0.2 | 0.2 | 是 | 速度环反馈（另一套窗口）的相对噪声目标：默认 0.2（2026-12-17 台架 CBA04、GR 20.25：取 0.2 缩短反馈滞后后，配合较硬的 vel_gain 把 1 RPM 的 0.5 s 窗口速度波动从约 4% 降到 0.6%，1~153 RPM 全域 0.5 s 窗口均低于 1%）。窗口越长噪声越小但滞后越大；噪声经 vel_gain 变成电流纹波，不要调得太激进 |
+| `config.dither_amp` | 282 | float | rw | A | 0.0 .. 2.0 | 0.2 | 是 | 低速 dither 幅值（q 轴电流正弦，0 = 关闭）。用于压 friction stick-slip（0.1~1 RPM 的蠕动）：本机 CBA04 实测 0.2 A 配 100 Hz 最好（0.1 A/300 Hz 在 2 RPM 的波动约高一倍）；幅值越大低速波动越小，但电流噪声/发热越大 |
+| `config.dither_freq` | 283 | float | rw | Hz | 10.0 .. 5000.0 | 100.0 | 是 | 低速 dither 频率（Hz）。机械上被惯量滤掉：dv ~ dT/(J*2*pi*f)，频率越高速度扰动越小，但会引入可听噪声和铁损；本机 CBA04 实测 100 Hz 对低速速度波动优于 300 Hz |
 | `config.dither_v_max` | 284 | float | rw | rad/s | 0.0 .. 20.0 | 0.5 | 是 | 只在 0 < \|v_setpoint\| 低于该值（输出轴 rad/s）时注入 dither；静止时不抖 |
 | `config.vel_sched_en` | 278 | bool | rw |  | — | 1 | 是 | 速度环增益随测速滞后自动降低带宽（保证相位余量）。关闭只用于台架 A/B 对照 |
 | `config.cogging_settle_ms` | 223 | int32 | rw | ms | 0 .. 500 | 40 | 是 | 标定：每个点位置进入阈值后还要保持多久才开始采样（默认 40 ms）。调大更稳、标定更慢 |
 | `config.cogging_avg` | 224 | int32 | rw | cycle | 1 .. 400 | 80 | 是 | 标定：每个点采样平均的控制周期数（40 kHz，默认 80 = 2 ms）。调大抑制噪声、标定更慢 |
-| `config.cogging_detrend` | 237 | int32 | rw |  | 0 .. 6 | 3 | 是 | 标定后去掉一个 N 阶多项式趋势（0 = 不去）。重力/外载正反两遍抵消不了，而它在一个转子圈里是慢变趋势（本机 GR=9，只走 1/9 输出圈 ≈ 40°），三次多项式就能拟合掉；齿槽是 84/168… 次/转，不会被误删。有重力负载的关节保持默认 3；直接驱动（GR=1）用 5~6；确认无外载可设 0 |
+| `config.cogging_detrend` | 237 | int32 | rw |  | 0 .. 6 | 3 | 是 | 标定后去掉一个 N 阶多项式趋势（0 = 不去）。重力/外载正反两遍抵消不了，而它在一个转子圈里是慢变趋势（本机 GR=20.25，只走 1/20.25 输出圈 ≈ 17.8°），三次多项式就能拟合掉；齿槽是 84/168… 次/转，不会被误删。有重力负载的关节保持默认 3；直接驱动（GR=1）用 5~6；确认无外载可设 0 |
 | `config.cogging_method` | 238 | int32 | rw |  | 0 .. 1 | 1 | 是 | 标定方法：1 = 匀速扫描（默认，约 10 s）—— 转子匀速转一圈再反向转回来，按转子位置分箱累积速度环输出；动摩擦是常值且两向相反，平均后抵消，没有静摩擦误差。0 = 逐点停住读积分器 —— 测的是纯静态力矩，但静摩擦（本机粘滞带 ±0.15 A）会把 0.02 A 量级的齿槽信号淹没，台架实测幅值偏大 3 倍、相位差 60°，不推荐 |
 | `config.cogging_sweep_ms` | 239 | int32 | rw | ms | 500 .. 20000 | 12000 | 是 | 扫描法：一个转子机械圈走多少毫秒（默认 8000 = 0.125 圈/s，齿槽基波约 3~15 Hz，远低于速度环带宽）。台架实测：2000/4000/8000/16000 对应两遍差异 0.243/0.111/0.043/0.032 A（信号约 0.055 A）；已经加了 90 Hz 二阶低通，默认值够用。调慢更干净但更久（两圈合计约 2×该值） |
 | `config.cogging_index` | 225 | int32 | rw |  | 0 .. 1023 | 0 | 否 | 诊断游标：配合 telemetry.cogging_value 逐个读表（tools/cogging_test.py dump 用），不持久化 |
@@ -215,7 +215,7 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `telemetry.ld_lq_diff` | 135 | float | r | H | — | — | 否 | 感差 Ld-Lq（标定得出；凸极电机为负） |
 | `telemetry.current_kt_eff` | 289 | float | r | N-m/A | — | — | 否 | 含磁阻分量的等效转矩常数（电机端）：KT + 1.5·ppairs·(Ld-Lq)·Id，Id 取本拍最终值（含 MTPA 与弱磁）。MTPA 关时为 config.kt |
 | `telemetry.mtpa_id` | 290 | float | r | A | — | — | 否 | MTPA 单独给出的 d 轴电流（A，≤0）；弱磁更深时与 telemetry.i_d_des 不同，用来确认 MTPA 在起作用 |
-| `telemetry.mtpa_gain` | 291 | float | r |  | — | — | 否 | 电流极限处 MTPA 相对 SPM 的转矩增益（1 = 没有收益）。= 有效磁链比 × 电流圆上的 q 轴占比；本机（MZW55，12 A）约 1.009，凸极指数 0.5 约 1.10、3.0 约 2.24 |
+| `telemetry.mtpa_gain` | 291 | float | r |  | — | — | 否 | 电流极限处 MTPA 相对 SPM 的转矩增益（1 = 没有收益）。= 有效磁链比 × 电流圆上的 q 轴占比；凸极指数 0.5 约 1.10、3.0 约 2.24 |
 | `telemetry.current_k_d` | 214 | float | r | V/A | — | — | 否 | 电流环 d 轴 P 增益（指令伏/A，由 config.i_bw 与标定的 l_d 推导，见 current_loop_retune()） |
 | `telemetry.current_k_q` | 215 | float | r | V/A | — | — | 否 | 电流环 q 轴 P 增益（指令伏/A）；凸极电机 q 轴电感更大，所以 k_q > k_d |
 | `telemetry.current_ki_d` | 216 | float | r |  | — | — | 否 | 电流环 d 轴积分零点（rad/sample）= 1-exp(-r_phase*DT/l_d)，与带宽无关 |
@@ -293,7 +293,7 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `system.fw_version_minor` | 188 | uint8 | r |  | — | — | 否 | 固件次版本号（对应 ODrive 的 fw_version_minor） |
 | `system.fw_version_revision` | 189 | uint8 | r |  | — | — | 否 | 固件修订号（对应 ODrive 的 fw_version_revision） |
 | `system.fw_version_unreleased` | 194 | uint8 | r |  | — | — | 否 | 1 = 非正式发布构建（ODrive 的 fw_version_unreleased）；0 = 正式版 |
-| `system.hw_version_major` | 190 | uint8 | r |  | — | — | 否 | 硬件主版本号（对应 ODrive 的 hw_version_major；CBL89 板，定义在 hw_config.h） |
+| `system.hw_version_major` | 190 | uint8 | r |  | — | — | 否 | 硬件主版本号（对应 ODrive 的 hw_version_major；CBL98 板，定义在 hw_config.h） |
 | `system.hw_version_minor` | 191 | uint8 | r |  | — | — | 否 | 硬件次版本号 |
 | `system.hw_version_variant` | 192 | uint8 | r |  | — | — | 否 | 硬件装配变体号 |
 | `system.serial_number` | 193 | uint64 | r |  | — | — | 否 | 芯片 96 位唯一 ID 的低 64 位（对应 ODrive 的 serial_number，但这里直接取自 MCU UID，不依赖板载 EEPROM） |
