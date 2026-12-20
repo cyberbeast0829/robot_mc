@@ -10,6 +10,10 @@
   JSON 描述符，上位机按名字读写，固件升级不用改脚本。
 - 配置持久化：ID-keyed TLV，双页 ping-pong + CRC32；**OTA 升级只擦 app 区时，
   配置和标定都会保留**。
+  
+适配关节模组信息：
+- CBA01手册：https://cyberbeast.feishu.cn/docx/JEJcdrnxmoB8cBxlOupcLWOGn2d
+- CBA01购买链接：https://e.tb.cn/h.jGeJ5J1Ei9HiJzo?tk=QwOG69peEzH
 
 ## 构建
 
