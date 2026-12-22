@@ -1,0 +1,41 @@
+{
+  "condition_scores": {
+    "A": {
+      "scores": [
+        20.0,
+        20.0,
+        20.0
+      ],
+      "median": 20.0,
+      "mean": 20.0,
+      "probe_median": 20,
+      "judge_median": 20
+    },
+    "B": {
+      "scores": [
+        20.0,
+        20.0,
+        20.0
+      ],
+      "median": 20.0,
+      "mean": 20.0,
+      "probe_median": 20,
+      "judge_median": 20
+    },
+    "C": {
+      "scores": [
+        20.0,
+        20.0,
+        20.0
+      ],
+      "median": 20.0,
+      "mean": 20.0,
+      "probe_median": 20,
+      "judge_median": 20
+    }
+  },
+  "a_survives": false,
+  "b_survives": false,
+  "winner": "C",
+  "rule": "A/B/C median difference >= 2.0; A vs B then B vs C; C is floor"
+}

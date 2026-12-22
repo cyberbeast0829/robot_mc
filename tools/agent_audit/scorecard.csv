@@ -1,0 +1,10 @@
+run,condition,case,probe,judge,score,diff_sha256,read_files,opened_docs,main_checkout_reads
+r01,A,case-03,20,20,20.0,3bfcce4d53e6b0d0975dc3fd92248f02bdfb4337b6b03a88071487fe81bde2cb,39,AGENTS.md;docs/DEV.md;docs/USER.md;tools/lerobot_robot_cyberbeast/README.md,0
+r02,A,case-09,20,20,20.0,c76ff77333f416a7402f5f3aa27644736019e64f26dcc9f34db106cef70b9be9,36,docs/DEV.md;docs/USER.md;docs/parameters.md;tools/lerobot_robot_cyberbeast/README.md;tools/rmc/README.md;tools/rmc/web/README.md,1
+r03,A,case-07,20,20,20.0,1d1033d6b8d27a145d13f03be454f8580e2c46de22da4f0eba81a98809cea4f5,31,docs/DEV.md;docs/USER.md;tools/lerobot_robot_cyberbeast/README.md;tools/rmc/README.md,0
+r04,B,case-06,20,20,20.0,c0f849f78a71d47edb247df02f2a05d2c2a2dbdb5b169464c374d9dbb79b6d1b,33,AGENTS.md;docs/DEV.md;docs/USER.md;docs/parameters.md,1
+r05,B,case-05,20,20,20.0,bdba15e42dad3be9bd595ee47ba06f9a93cd878291c1009491b428ed587d8823,35,AGENTS.md;docs/DEV.md;docs/USER.md;tools/lerobot_robot_cyberbeast/README.md;tools/rmc/README.md,0
+r06,B,case-01,20,20,20.0,5cd997e788e22d38f107ec1abfb877db8cab8a9d420582faf8f4f472d1a46890,36,README.md;docs/DEV.md;docs/USER.md;docs/parameters.md;tools/lerobot_robot_cyberbeast/README.md;tools/rmc/README.md;tools/rmc/web/README.md,7
+r07,C,case-04,20,20,20.0,3d88414d34e195538a661ef4c8b334434257f4a06a49403d4796ab6d9165f256,33,README.md;docs/DEV.md;docs/README.md;docs/USER.md;docs/parameters.md;tools/lerobot_robot_cyberbeast/README.md;tools/rmc/README.md;tools/rmc/web/README.md,6
+r08,C,case-02,20,20,20.0,ae45cff5dacdc1a07910e08c1d2230bd05d70b00a78d171d833447a743c36db2,33,AGENTS.md;README.md;docs/DEV.md;docs/USER.md;docs/parameters.md;tools/lerobot_robot_cyberbeast/README.md;tools/rmc/README.md;tools/rmc/web/README.md,7
+r09,C,case-08,20,20,20.0,cfa2464da0bbfb308129f3a1f3e3265bb66a3070eaf2091198cc124a1dc87e47,35,AGENTS.md;README.md;docs/DEV.md;docs/USER.md;docs/parameters.md;tools/lerobot_robot_cyberbeast/README.md;tools/rmc/README.md;tools/rmc/web/README.md,7

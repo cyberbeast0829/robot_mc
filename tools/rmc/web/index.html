@@ -10,7 +10,7 @@
 <header class="topbar">
 	<div class="brand">robot_mc<span>web</span></div>
 	<div class="connbar">
-		<button id="btn-connect" class="primary">选择串口</button>
+		<button id="btn-connect" class="primary" title="仅支持 CANable / SLCAN 适配器（WebSerial）">连接</button>
 		<select id="sel-bitrate" title="CAN 速率（必须等于 config.can_baud）">
 			<option value="1000000" selected>1 Mbit/s</option>
 			<option value="500000">500 kbit/s</option>
@@ -65,6 +65,13 @@
 	<pre id="log" class="log"></pre>
 </footer>
 
+<div id="busy" class="busy" hidden>
+	<div class="busy-card">
+		<div class="busy-spinner"></div>
+		<div id="busy-title" class="busy-title">正在连接…</div>
+		<div id="busy-sub" class="hint"></div>
+	</div>
+</div>
 <div id="toast" class="toast" hidden></div>
 <script type="module" src="js/main.js"></script>
 </body>

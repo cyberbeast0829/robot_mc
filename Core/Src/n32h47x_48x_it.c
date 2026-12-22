@@ -325,6 +325,9 @@ void can_tx_rx(void){
 	/* 25 us 时基：协议模块内部折算出 1 ms（心跳、超时） */
 	can_proto_tick();
 
+	/* bus-off 不会自动恢复（见 can_busoff_service），每个周期查一次 */
+	can_busoff_service();
+
 	can_frame_t frame;
 	bool slcan = (usb_proto_active() == USB_PROTO_SLCAN);
 

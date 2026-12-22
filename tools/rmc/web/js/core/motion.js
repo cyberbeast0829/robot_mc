@@ -11,13 +11,13 @@ import {
 /** 输入整形（`config.input_mode`，编号同 ODrive 的 InputMode）。 */
 export const INPUT_MODES = [
 	[0, '0 忽略'], [1, '1 直通'], [2, '2 速度斜坡（默认）'], [3, '3 位置滤波'],
-	[5, '5 梯形轨迹'], [6, '6 力矩斜坡'], [9, '9 MIT'],
+	[5, '5 梯形轨迹'], [6, '6 力矩斜坡'], [9, '9 MIT'], [10, '10 S 曲线'],
 ];
 
 /**
  * 每种控制模式可用的输入整形，以及当前值不在允许集里时自动切到的默认值。
  *
- * CSP 只接受 1/3/5（直通/位置滤波/梯形轨迹），默认 3；
+ * CSP 只接受 1/3/5/10（直通/位置滤波/梯形轨迹/S 曲线），默认 3；
  * CSV 只接受 1/2（直通/速度斜坡），默认 2；
  * 转矩/电流只接受 1/6（直通/力矩斜坡），默认 6。
  *
@@ -25,7 +25,7 @@ export const INPUT_MODES = [
  * 力矩/电流没有位置/速度设定值，配 VEL_RAMP / POS_FILTER 只会让指令滞后一拍。
  */
 export const INPUT_MODE_RULES = {
-	csp: { allow: [1, 3, 5], fallback: 3 },
+	csp: { allow: [1, 3, 5, 10], fallback: 3 },
 	csv: { allow: [1, 2], fallback: 2 },
 	torque: { allow: [1, 6], fallback: 6 },
 	current: { allow: [1, 6], fallback: 6 },

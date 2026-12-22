@@ -7,12 +7,19 @@
 
 
 #include "calibration.h"
+#include "cal_status.h"
 #include "hw_config.h"
 #include "user_config.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include "usart.h"
 #include "math_ops.h"
+
+/* CANopen 0x2012 的镜像源，由 run_fsm_slow() 每轮更新 */
+uint8_t cal_status_state = CAL_STATE_IDLE;
+uint8_t cal_status_done_ordering = 0;
+uint8_t cal_status_done_encoder = 0;
+uint8_t cal_status_done_rl = 0;
 
 /* Queue a calibration milestone message for the main loop.
  * Called from the commutation interrupt - must not block, so it only stores a

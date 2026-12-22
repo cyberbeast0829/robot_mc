@@ -58,6 +58,52 @@ def test_can_and_usb_are_exclusive():
         connection_kwargs(args)
 
 
+def test_protocol_option_is_inherited_by_all_commands():
+    args = build_parser().parse_args(
+        ["--protocol", "legacy", "get", "telemetry.position"])
+    kwargs = connection_kwargs(args)
+    assert kwargs["protocol"] == "legacy"
+    assert kwargs["fd"] is False
+
+    args = build_parser().parse_args(
+        ["factory-reset", "--protocol", "canopen", "--yes"])
+    assert args.protocol == "canopen"
+    assert args.yes is True
+
+
+def test_legacy_and_canopen_reject_fd_and_usb():
+    args = build_parser().parse_args(["--protocol", "canopen", "--fd", "tree"])
+    with pytest.raises(EpError):
+        connection_kwargs(args)
+    args = build_parser().parse_args(["--protocol", "legacy", "--port", "COM7", "tree"])
+    with pytest.raises(EpError):
+        connection_kwargs(args)
+    args = build_parser().parse_args(["--protocol", "canopen", "--usb", "tree"])
+    with pytest.raises(EpError):
+        connection_kwargs(args)
+
+
+def test_firmware_string_marks_unknown_revision():
+    from rmc.shell import _firmware_string
+
+    assert _firmware_string({"fw_version_major": 1, "fw_version_minor": 1}) == "1.1.x"
+    assert _firmware_string({
+        "fw_version_major": 1, "fw_version_minor": 1,
+        "fw_version_revision": 4, "fw_version_unreleased": 1,
+    }) == "1.1.4.1"
+
+
+def test_motion_parser():
+    args = build_parser().parse_args(
+        ["--protocol", "legacy", "motion", "csp", "--position", "0.5",
+         "--velocity", "60", "--duration", "1", "--enable"])
+    assert args.cmd == "motion"
+    assert args.mode == "csp"
+    assert args.position == pytest.approx(0.5)
+    assert args.velocity == pytest.approx(60.0)
+    assert args.enable is True
+
+
 def test_probe_opens_without_fetching_descriptor(monkeypatch):
     """probe 的用途就是诊断“描述符读不到”，所以它不能被这一步挡住。"""
     from rmc.errors import EpError

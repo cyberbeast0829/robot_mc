@@ -19,6 +19,39 @@ const ctx = { store, meta: {} };
 
 const $ = (id) => document.getElementById(id);
 
+// ---- 等待遮罩 --------------------------------------------------------------
+//
+// 从点「连接」到节点信息显示完要走：打开串口 → SLCAN 握手 → 扫描总线（2 s）
+// → 下载描述符（几十 KB 的连续帧）→ 读设备信息，实机通常 3~6 s。
+// 期间用遮罩挡住误操作，并把当前阶段写出来。
+
+const busyBox = $('busy');
+const busyTitle = $('busy-title');
+const busySub = $('busy-sub');
+let busyWatchdog = null;
+
+function showBusy(title, sub = '') {
+	busyTitle.textContent = title;
+	busySub.textContent = sub;
+	busyBox.hidden = false;
+	// 兜底：万一某一步永久挂住，30 s 后把遮罩撤掉，别把界面锁死
+	if (busyWatchdog) clearTimeout(busyWatchdog);
+	busyWatchdog = setTimeout(() => hideBusy(), 30000);
+}
+
+/** 更新阶段文字；遮罩没显示时什么都不做。 */
+function setBusy(title, sub = '') {
+	if (busyBox.hidden) return;
+	busyTitle.textContent = title;
+	busySub.textContent = sub;
+}
+
+function hideBusy() {
+	if (busyWatchdog) clearTimeout(busyWatchdog);
+	busyWatchdog = null;
+	busyBox.hidden = true;
+}
+
 // ---- 顶部连接 --------------------------------------------------------------
 
 const btnConnect = $('btn-connect');
@@ -57,11 +90,13 @@ async function connectSerial() {
 		return; // 用户取消
 	}
 	const options = connectionOptions();
+	showBusy('正在打开适配器…', 'SLCAN 握手（V / 速率 / 打开通道）');
 	setStatus(store, '打开串口…', 'busy');
 	const port = new SlcanPort(serialPort, { log: store.log });
 	port.onDisconnect = () => {
 		store.log('err', '串口断开');
 		toast('串口断开：检查 USB 线/板子是否重启', 'err', 9000);
+		hideBusy();
 		resetConnection('串口已断开');
 	};
 	try {
@@ -70,24 +105,34 @@ async function connectSerial() {
 		// open() 内部已经释放了串口/reader/writer；这里再兜一次（覆盖 requestPort 之后
 		// 早期失败的情况），否则同一 SerialPort 上的下一次连接会被"端口已打开"挡住。
 		try { await port.close(); } catch { /* ignore */ }
+		hideBusy();
 		toast('打开串口失败：' + error.message, 'err', 9000);
 		setStatus(store, '未连接', 'idle');
 		return;
 	}
-	await attachBus(new CyberBus(port, { masterId: Number(inpMaster.value) || 0xfe }), {
-		mode: 'connected', bitrate: options.bitrate, fd: options.fd,
-	});
+	try {
+		await attachBus(new CyberBus(port, { masterId: Number(inpMaster.value) || 0xfe }), {
+			mode: 'connected', bitrate: options.bitrate, fd: options.fd,
+		});
+	} finally {
+		hideBusy();
+	}
 }
 
 btnDemo.addEventListener('click', () => connectDemo().catch((error) => fail(error)));
 
 async function connectDemo() {
-	await shutdown();
-	const port = new MockDevicePort({
-		node: 1, params: DEMO_PARAMS, descriptorDelayMs: 0, heartbeatMs: 100,
-	});
-	const bus = new CyberBus(port, { masterId: 0xfe });
-	await attachBus(bus, { mode: 'demo', bitrate: 1000000, fd: false, demo: true });
+	showBusy('正在启动演示设备…', '内置假设备，不需要硬件');
+	try {
+		await shutdown();
+		const port = new MockDevicePort({
+			node: 1, params: DEMO_PARAMS, descriptorDelayMs: 0, heartbeatMs: 100,
+		});
+		const bus = new CyberBus(port, { masterId: 0xfe });
+		await attachBus(bus, { mode: 'demo', bitrate: 1000000, fd: false, demo: true });
+	} finally {
+		hideBusy();
+	}
 }
 
 async function attachBus(bus, { mode, bitrate, fd, demo = false }) {
@@ -99,6 +144,7 @@ async function attachBus(bus, { mode, bitrate, fd, demo = false }) {
 	});
 	btnDisconnect.hidden = false;
 	btnConnect.hidden = true;
+	setBusy('扫描总线…', '被动监听 2 s（等心跳/帧）');
 	setStatus(store, demo ? '演示模式：扫描中…' : '扫描总线…', 'busy');
 	await scan({ quiet: true });
 	if (!store.state.nodes.size) {
@@ -114,7 +160,7 @@ async function attachBus(bus, { mode, bitrate, fd, demo = false }) {
 
 btnScan.addEventListener('click', async () => {
 	if (!store.bus) {
-		toast('先点「选择串口」或「演示」', 'err');
+		toast('先点「连接」或「演示」', 'err');
 		return;
 	}
 	try {
@@ -167,24 +213,33 @@ async function selectNode(nodeId) {
 	if (!bus) return;
 	let device = cache.get(nodeId);
 	if (!device) {
-		device = new Device(bus, nodeId);
+		device = new Device(bus, nodeId, { onWarn: (kind, text) => store.log(kind, text) });
 		cache.set(nodeId, device);
 	}
 	store.set({ node: nodeId, device: null, info: null });
 	renderNodes();
+	setBusy(`读取节点 ${nodeId}…`, '下载描述符（几十 KB，连续帧流）');
 	setStatus(store, `下载节点 ${nodeId} 的描述符…`, 'busy');
 	try {
 		if (!device.descriptor.length || device.crc === 0) {
 			await device.connect((got, total) => {
-				if (got === 0) setStatus(store, `描述符 ${total} 字节…`, 'busy');
-				else if (got === total) setStatus(store, '校验描述符…', 'busy');
-				else setStatus(store, `描述符 ${got}/${total} B`, 'busy');
+				if (got === 0) {
+					setBusy(`读取节点 ${nodeId}…`, `描述符 ${total} 字节`);
+					setStatus(store, `描述符 ${total} 字节…`, 'busy');
+				} else if (got === total) {
+					setBusy(`读取节点 ${nodeId}…`, '校验描述符 CRC…');
+					setStatus(store, '校验描述符…', 'busy');
+				} else {
+					setBusy(`读取节点 ${nodeId}…`, `描述符 ${got}/${total} B`);
+					setStatus(store, `描述符 ${got}/${total} B`, 'busy');
+				}
 			});
 		}
 		store.set({ device });
+		setBusy(`读取节点 ${nodeId}…`, '读取设备信息（序列号/版本/配置）');
 		setStatus(store, `节点 ${nodeId} · ${device.endpoints.length} 参数`, 'ok');
 		store.log('info', `节点 ${nodeId} 描述符 OK：${device.endpoints.length} 个 endpoint，CRC 0x${(device.crc & 0xffff).toString(16).toUpperCase().padStart(4, '0')}`);
-		renderNodeDetail();
+		await renderNodeDetail();   // 等设备信息读完，等待遮罩才会在读完最后一屏后才撤掉
 	} catch (error) {
 		setStatus(store, '描述符失败', 'err');
 		fail(error);
@@ -219,7 +274,10 @@ async function renderNodeDetail() {
 	nodeDetail.append(dl);
 }
 
-btnDisconnect.addEventListener('click', () => shutdown().then(() => setStatus(store, '未连接', 'idle')));
+btnDisconnect.addEventListener('click', () => shutdown().then(() => {
+	hideBusy();
+	setStatus(store, '未连接', 'idle');
+}));
 
 async function shutdown() {
 	const bus = store.bus;
@@ -235,6 +293,7 @@ async function shutdown() {
 }
 
 function resetConnection(statusText) {
+	hideBusy();
 	store.set({ bus: null, port: null, device: null, node: null, info: null, nodes: new Map() });
 	cache.clear();
 	renderNodes();
@@ -366,7 +425,7 @@ async function boot() {
 		store.log('warn', '这个浏览器没有 WebSerial（需要 Chrome/Edge + https/localhost）。演示模式仍可用。');
 		btnConnect.disabled = true;
 	}
-	store.log('info', '网页版 rmc：CYBERBEAST over SLCAN。先选串口，或点「演示」试界面。');
+	store.log('info', '网页版 rmc：CYBERBEAST over SLCAN。点「连接」选 CANable 适配器，或点「演示」试界面。');
 	setStatus(store, '未连接', 'idle');
 	renderNodes();
 	const params = new URLSearchParams(location.search);
@@ -386,7 +445,7 @@ ctx.reconnect = async () => {
 	}
 	if (!slcan || typeof slcan.open !== 'function') {
 		await shutdown();
-		toast('设备重启后请重新点「选择串口」连接', '', 8000);
+		toast('设备重启后请重新点「连接」', '', 8000);
 		return;
 	}
 	await shutdown();
@@ -397,7 +456,7 @@ ctx.reconnect = async () => {
 		});
 		toast('已重新连接并扫描总线', 'ok');
 	} catch (error) {
-		toast('重连失败：' + error.message + '\n请重新点「选择串口」。', 'err', 10000);
+		toast('重连失败：' + error.message + '\n请重新点「连接」。', 'err', 10000);
 	}
 };
 

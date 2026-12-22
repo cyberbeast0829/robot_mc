@@ -89,6 +89,7 @@ extern "C" {
 #define TRAP_VEL_LIMIT			__float_reg[48]									// TRAP_TRAJ 的巡航上限 rad/s（与运行期限速取较小值）
 #define TRAP_ACCEL_LIMIT		__float_reg[49]									// TRAP_TRAJ 的加速度 rad/s²
 #define TRAP_DECEL_LIMIT		__float_reg[50]									// TRAP_TRAJ 的减速度 rad/s²
+#define TRAP_JERK_LIMIT			__float_reg[77]									// S 曲线的加加速度上限 rad/s³（0 = 默认 1000）
 /* ---- 齿槽转矩补偿（anti-cogging，见 cogging.h）----
  * 表本身是 internal.cogging_lut（hidden blob，1024 × int16，一个转子机械周期）。
  * 标定用外环自己的增益（pos_gain / vel_gain / vel_integrator_gain），所以
@@ -155,6 +156,13 @@ extern "C" {
 #define USB_PROTO_NATIVE        0
 #define USB_PROTO_SLCAN         1
 #define USB_PROTO               __int_reg[151]
+/* ---- CANopen（CiA 301/402，config.can_prot = 2）----
+ * 位置/速度的用户单位由 CANOPEN_POS_UNITS 定义：每**输出轴转**多少个用户单位
+ * （0x608F 直接报它、0x6091 报 1:1，齿轮比折进单位定义，避免 65536/GR 的小数）。
+ * 转矩类对象（0x6071/72/74/77）是 CANOPEN_RATED_TORQUE 的千分比；该值为 0 时
+ * 跟随 TORQUE_FS（= config.mit_tau_max 或 I_MAX*KT*GR）。 */
+#define CANOPEN_POS_UNITS       __float_reg[75]                                 // 每输出转的用户单位数（默认 65536）
+#define CANOPEN_RATED_TORQUE    __float_reg[76]                                 // 0x6076 额定转矩 N·m（0 = 跟随 TORQUE_FS）
 /* ---- 齿轮式双编（断电记忆输出轴位置）----
  * 主编码器在转子轴上，副编码器在一个与转子齿轮啮合、齿数不同的齿轮上（SPI 共
  * 用 SPI1，NSS 独立）。两路单圈绝对读数合起来解出"转子第几圈"，上电即恢复输出轴

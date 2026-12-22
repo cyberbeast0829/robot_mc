@@ -7,6 +7,9 @@
   JSON_DESC_READ(0x24)/JSON_DESC_DATA(0x25)  描述符分片流
 
 ⚠ ACK **不含成败位**（只读/状态不符/被限幅都照样 ACK），所以写完一律读回。
+⚠ 旧固件（2026-12-12 之前的镜像）的 PARAM_WRITE **ACK 帧本身是坏的**（ID 的 src 变成
+  88、载荷多一个字节），主站收不到匹配的 ACK；但写入是生效的。所以 ACK 只当"快速通道"：
+  等不到就以读回值判定成败（`ACK_TIMEOUT` / 确认过不回 ACK 后降到 `ACK_TIMEOUT_BROKEN`）。
 ⚠ 固件的“主站 ID”是从收到的帧里学的，同一条总线上只能有一个主站在发命令。
 """
 
@@ -42,6 +45,12 @@ def _synchronized(method):
         with self._lock:
             return method(self, *args, **kwargs)
     return call
+
+
+# 写应答（PARAM_WRITE ACK）的等待时间。正常固件几毫秒就回；旧固件压根不回，
+# 所以先用 0.4 s 探一次，确认这台设备不回 ACK 之后缩到 0.06 s，免得每次写都卡。
+ACK_TIMEOUT = 0.4
+ACK_TIMEOUT_BROKEN = 0.06
 
 
 def _find_canable_port():
@@ -313,6 +322,8 @@ class CanLink:
         self.tty_baudrate = tty_baudrate
         self.crc = 0
         self.seq = 0
+        self._ack_broken = False      # 这台设备不回 PARAM_WRITE ACK（旧固件）
+        self._ack_warned = False
         self._owns_bus = bus is None
         if self.node_id == 0:
             raise EpError("--can-id 不能是 0（0 表示“未配置”，设备不应答）")
@@ -510,10 +521,23 @@ class CanLink:
                        bytes([0]) + struct.pack(">H", ep_id)
                        + bytes([len(data)]) + data[4:])
 
-        ack = self._wait(CB_MSG_PARAM_WRITE)
-        if ack is None or len(ack) < 3 or ((ack[1] << 8) | ack[2]) != ep_id:
-            raise EpError("endpoint %d 写没有应答（数据长度/分段不匹配，或总线丢帧）"
-                          % ep_id)
+        ack = self._wait(CB_MSG_PARAM_WRITE,
+                         timeout=ACK_TIMEOUT_BROKEN if self._ack_broken else ACK_TIMEOUT)
+        ack_ok = (ack is not None and len(ack) >= 3
+                  and ((ack[1] << 8) | ack[2]) == ep_id)
+        if not ack_ok:
+            if not read_back:
+                raise EpError("endpoint %d 写没有应答（数据长度/分段不匹配，或总线丢帧）"
+                              % ep_id)
+            # 旧固件的 ACK 帧是坏的（ID/载荷都不对），但写入本身生效：
+            # 以读回值为准，并且只提示一次。
+            back = self.read_value(ep_id, len(data))
+            self._ack_broken = True
+            if not self._ack_warned:
+                self._ack_warned = True
+                print("提示: 设备没有回写应答（PARAM_WRITE ACK 帧异常），已改为读回校验"
+                      "写入结果；这是旧固件的已知问题，不影响读写", file=sys.stderr)
+            return back
         # ACK 不带成败位 ⇒ 读回才能知道是被限幅、被拒绝还是真写进去了
         if read_back:
             return self.read_value(ep_id, len(data))
@@ -549,7 +573,7 @@ class CanBusManager:
              bitrate=DEFAULT_CAN_BITRATE, fd=False,
              data_bitrate=DEFAULT_CAN_DATA_BITRATE,
              node_id=DEFAULT_CAN_NODE_ID, master_id=DEFAULT_CAN_MASTER_ID,
-             timeout=1.0, tty_baudrate=115200):
+             timeout=1.0, tty_baudrate=115200, protocol="cyberbeast"):
         if not channel:
             channel = guess_can_channel(interface)
         key = self._key(interface, channel, bitrate, fd, data_bitrate, tty_baudrate)
@@ -560,6 +584,16 @@ class CanBusManager:
             else:
                 bus = PyCanBus(interface, channel, bitrate, fd, data_bitrate)
             self._buses[key] = bus
+        if protocol == "legacy":
+            from ..legacy import LegacyLink
+            return LegacyLink(interface=interface, channel=channel, bitrate=bitrate,
+                              node_id=node_id, tty_baudrate=tty_baudrate,
+                              timeout=timeout, bus=bus)
+        if protocol == "canopen":
+            from ..canopen import CanopenLink
+            return CanopenLink(interface=interface, channel=channel, bitrate=bitrate,
+                               node_id=node_id, tty_baudrate=tty_baudrate,
+                               timeout=timeout, bus=bus)
         return CanLink(interface=interface, channel=channel, bitrate=bitrate,
                        fd=fd, data_bitrate=data_bitrate, node_id=node_id,
                        master_id=master_id, timeout=timeout,

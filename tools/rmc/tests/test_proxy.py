@@ -111,7 +111,7 @@ def test_tab_completion_via_dir():
     completer = rlcompleter.Completer({"dev": dev.root})
     assert completer.complete("dev.co", 0) == "dev.config()"
     assert completer.complete("dev.config.i", 0) == "dev.config.i8"
-    assert completer.complete("dev.action.", 0) == "dev.action.save("
+    assert completer.complete("dev.action.sa", 0) == "dev.action.save("
 
 
 def test_ipython_tab_completion():

@@ -17,8 +17,9 @@ N32H473CE 三相 FOC 固件。只有三份要读的文档，按"你是谁"选一
 
 | 项目 | 当前值 | 设备上怎么读 |
 |---|---|---|
-| 固件 | `1.1.2`（`UNRELEASED=1`，USB CANable/SLCAN 测试版，非正式发布） | `system.fw_version_major/minor/revision` + `system.fw_version_unreleased` |
-| 硬件 | `1.0.0`（CBL89） | `system.hw_version_major/minor/variant` |
+| 固件 | `1.1.4`（`UNRELEASED=1`，USB CANable/SLCAN 测试版，非正式发布） | `system.fw_version_major/minor/revision` + `system.fw_version_unreleased` |
+| CANopen EDS | `1.0.0`（`FileVersion=1` / `FileRevision=0`） | 文件头 `[FileInfo]`；与固件 `0x100A` 对照；变更见 `canopen/CHANGELOG.md` |
+| 硬件 | `4.2.89`（CBL89） | `system.hw_version_major/minor/variant` |
 | 序列号 | 每个芯片不同 | `system.serial_number`（64 位，MCU UID） |
 | endpoint 协议 | `2` | endpoint 0 的版本探测（偏移 `0xFFFFFFFF`） |
 | 配置记录 schema | `2` | `system.config_schema` |
@@ -46,6 +47,12 @@ rmc                                  # 交互 shell（自动发现设备，m0.<T
 # 其它后端：pcan / socketcan / gs_usb …（python-can 的名字）
 rmc --interface pcan get config.i_max
 rmc --interface socketcan --channel can0 tree
+
+# 设备在 LEGACY（config.can_prot=0）或 CANopen（=2）时
+rmc --protocol legacy  --can-id 3 tree
+rmc --protocol canopen --can-id 5 tree
+rmc --protocol canopen --can-id 5 motion csp --position 0.5 --velocity 30 \
+    --current 4 --duration 3 --enable
 ```
 
 开发/台架板子上还有 USB 复合设备，命令和参数名完全一样：

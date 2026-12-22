@@ -17,8 +17,10 @@ python tools/rmc/web/serve.py --port 8000
 # 浏览器打开 http://localhost:8000/?demo=1
 ```
 
-没有硬件先看界面：点「演示」。真机：点「选择串口」，选中适配器的串口，页面自动
-`V → S8 → O` 握手、扫描总线 2 s、下载选中节点的描述符并显示参数树。
+没有硬件先看界面：点「演示」。真机：点「连接」（只支持 CANable / SLCAN 适配器），
+选中适配器的串口，页面自动 `V → S8 → O` 握手、扫描总线 2 s、下载选中节点的描述符
+并显示设备信息——这一整套要 3~6 s，期间有等待遮罩并显示当前阶段（打开适配器 /
+扫描总线 / 描述符 x/y B / 校验 CRC / 读设备信息），不要重复点击。
 
 > WebSerial 只在 **Chrome / Edge**（Chromium ≥ 89）且页面处于**安全上下文**时可用：
 > `https://…` 或 `http://localhost`（`127.0.0.1` 也算）。用局域网 IP 的 http 页面打不开串口。
@@ -53,32 +55,54 @@ python tools/rmc/web/serve.py --port 8000
 
 | 区域 | 内容 |
 | --- | --- |
-| **控制台 · 左：运动** | 模式（CSP / CSV / 转矩 / 电流）、目标、限幅、下发频率、使能/失能/运行/停止/急停；**实时参数卡**（`pos_gain` / `vel_gain` / `vel_integrator_gain` / `pos_ff_gain` / `i_max` / `v_max` / `vel_ramp_rate` / `accel_limit` / `decel_limit` / `can_timeout` / `input_mode`）改完**立即生效**（这些端点直接指向设备的配置变量，不需要失能；要固化再点「保存到 flash」）；反馈卡显示位置/速度/电流/模式/错误/温度 |
+| **控制台 · 左：运动** | 模式（CSP / CSV / 转矩 / 电流）→ **输入整形**（紧跟在模式下方，必须与控制模式配套）→ 目标、限幅、下发频率、使能/失能/运行/停止/急停；**实时参数卡**（`pos_gain` / `vel_gain` / `vel_integrator_gain` / `pos_ff_gain` / `i_max` / `v_max` / `vel_ramp_rate` / `accel_limit` / `decel_limit` / `can_timeout`）改完**立即生效**（这些端点直接指向设备的配置变量，不需要失能；要固化再点「保存到 flash」）；反馈卡显示位置/速度/电流/模式/错误/温度 |
 | **控制台 · 右：监视** | 勾选任意可读参数 → 周期采样（默认 50 Hz）→ 实时表格 + 每条序列独立量程的 canvas 泳道图（10 s/30 s/60 s/5 min），可导出 CSV |
-| **参数 / 配置** | 按 `config/telemetry/timing/system/action` 分组；搜索（名字+中文说明）、只看可写；展开即读；编辑后写回并显示真实值（限幅会体现）；动作端点只渲染成按钮（读动作=执行，所以永不进刷新路径），危险动作二次确认并显示 `require` 前置条件；`persist` 有标记；下方折叠区是**备份 / 恢复 / 恢复出厂** |
+| **参数 / 配置** | 顶部有**常用操作条**（校准 / 保存到 flash / 重启，带进度显示，见下）；参数表按 `config/telemetry/timing/system/action` 分组；搜索（名字+中文说明）、只看可写；展开即读；编辑后写回并显示真实值（限幅会体现）；动作端点只渲染成按钮（读动作=执行，所以永不进刷新路径），危险动作二次确认并显示 `require` 前置条件；`persist` 有标记；下方折叠区是**备份 / 恢复 / 恢复出厂** |
 | **固件**（顶栏小按钮） | CAN OTA（`.bin`/`.hex`、擦除页列表、写入、回读校验、GO）+ 变砖恢复（连续 SYNC 等 200 ms 握手窗口） |
 
 急停按钮常驻顶栏：向 `0xFF` 广播 `0xC0`，锁 `FAULT_ESTOP` 并关栅极（之后要清故障才能再使能）。
 
+### 参数页顶部的常用操作（校准 / 保存到 flash / 重启）
+
+三个按钮对应 `action.calibrate` / `action.save` / `action.reboot`。`action` 的应答**不带成败位**，
+所以三项都用"读状态"判定成败，并在按钮右边显示进度条与文字：
+
+| 按钮 | 进度/判据 |
+| --- | --- |
+| **校准** | 先检查 `telemetry.mode == 0`（MENU_MODE，否则拒绝并提示先失能）；调动作后轮询 `telemetry.mode`，出现 1（CALIBRATION_MODE）显示"标定中… N s"；回到 0 且 `config.pre_calibrated == true` 才算成功（固件收尾会自动写 flash）；进 `FAULT_MODE` / 结束仍未置位都报失败；180 s 超时 |
+| **保存到 flash** | 门极使能（`telemetry.gate_drive`）时直接拒绝（固件会跳过写 flash）；调动作后轮询 `system.prefs_sequence` 是否递增为准（`save_status` 只是"最近一次"的结果，可能停在之前的操作上）；超时 15 s |
+| **重启** | 调 `action.reboot`（应答可能来不及回，超时也当已发出）；等 2.5 s 后走顶部的重连流程（重开适配器 → 扫描 → 重新下载描述符）；演示模式只提示"演示设备已复位" |
+
+动作执行期间三个按钮互斥禁用；结束后会把相关的参数行（`pre_calibrated` / `prefs_sequence` /
+`r_phase` / `l_d` / `l_q` / `kt` / `save_status`）重新读一次。逻辑在 `js/core/quick.js`
+（`tests/quick.test.mjs` 覆盖），UI 在 `js/ui/tree.js`。
+
 ### 运动中的目标与参数都是"活的"
 
-- **目标不用重启循环**：开始下发后，每一拍都从界面重新读目标位置/速度/转矩/电流和限幅，
-  转着的时候直接改输入框，下一拍（默认 50 Hz → 20 ms）就按新目标下发。
-  改「下发频率」也是立刻按新频率重排定时器。
+- **目标不用重启循环**：开始下发后，每一拍都重新读目标位置/速度/转矩/电流和限幅，
+  转着的时候改输入值，**回车或点别处（失焦）** 之后下一拍（默认 50 Hz → 20 ms）
+  就按新值下发。改「下发频率」也是立刻按新频率重排定时器。
+- **为什么要等回车/失焦**：输入 100 时会依次经过 1 / 10 / 100。如果每敲一个字符就下发，
+  电机会真的按 1 → 10 → 100 RPM 走一遍。所以输入框只标"待生效"（黄框 + 提示
+  "N 个输入框还没生效"），提交后才进目标；点动按钮 / 微调箭头是一次完整操作，立即生效。
+  清空或输入非法值再失焦会回退到上一个已生效的值，不会把目标变成 0。
 - **使能/失能按钮跟着设备的真实状态**（心跳 `axisState == 8`，没有心跳时看 MIT 响应的
   `mode 4..7`）：使能后「使能」变灰、「失能」变亮，反之亦然；设备自己回菜单/进故障时
   （反馈持续 >2.5 s 不在闭环）会自动停发控制帧并在日志里说明。
-- **控制模式和输入整形必须配套**，切换模式时自动纠正 `config.input_mode`：
+- **控制模式和输入整形必须配套（硬约束）**，切换模式时先把 `config.input_mode`
+  改成该模式的合法值；**改不动就不让切**（模式下拉回退到原值并提示）：
 
   | 模式 | 允许的 `input_mode` | 不在范围内时改成 |
   | --- | --- | --- |
-  | CSP | 1 / 3 / 5（直通 / 位置滤波 / 梯形轨迹） | 3 |
+  | CSP | 1 / 3 / 5 / 10（直通 / 位置滤波 / 梯形轨迹 / S 曲线） | 3 |
   | CSV | 1 / 2（直通 / 速度斜坡） | 2 |
   | 转矩 / 电流 | 1 / 6（直通 / 力矩斜坡） | 6 |
 
-  搞错的后果是"目标给了但环不跟"：CSP 配 0/2 时位置环拿不到设定值，CSV 配 3/5 时
-  速度设定被位置滤波糊掉。规则在 `js/core/motion.js` 的 `INPUT_MODE_RULES` /
-  `pickInputMode()`（`tests/motion.test.mjs` 覆盖），UI 只是调用它。
+  - 输入整形下拉里只启用当前模式允许的项（其余置灰），手动选不匹配的值会被拒绝并回退；
+  - 连上设备 / 读配置时也会对齐一次（设备里的值可能被别的工具改过）；
+  - 搞错的后果是"目标给了但环不跟"：CSP 配 0/2 时位置环拿不到设定值，CSV 配 3/5 时
+    速度设定被位置滤波糊掉。规则在 `js/core/motion.js` 的 `INPUT_MODE_RULES` /
+    `pickInputMode()`（`tests/motion.test.mjs` 覆盖），UI 只是调用它。
 
 ### CSP 的位置是**绝对**量（最容易踩的坑）
 
@@ -155,8 +179,21 @@ node tools/rmc/web/tests/real_device_smoke.mjs COM7
 # RAW=1 环境变量可打印原始帧
 ```
 
-上面这台设备的期望输出：`310 个 endpoint，CRC 0x0F3A`、`fw 1.1.4.1`、`hw 4.2.89`、
+上面这台设备的期望输出：`311 个 endpoint，CRC 0xE087`、`fw 1.1.4.1`、`hw 4.2.89`、
 `config.i_max 12 → 写回 12`、`节点 1：20 帧，心跳 state=1`。
+
+单测写路径（打印收发帧，判断是帧格式还是 ACK 丢了）：
+
+```bash
+node tools/rmc/web/tests/write_probe.mjs COM7 config.input_mode 3
+# 正常（当前分支固件）：
+#   [tx] 0x108407f8 mt0x21 254->1   [00 00 b6 04 03 00 00 00]
+#   [rx] 0x1087f804 mt0x21 1->254   [00 00 b6 00 00 00 00 00]   ← ACK 正确
+#   [rx] 写 3：ACK 到了 / 读回 = 3
+# 旧固件（2026-12-12 之前的镜像）：
+#   [rx] 0x1087f960 mt0x21 88->254  [00 00 01 b6 00 00 22 b6]   ← src/载荷都错
+#   写 3 失败：… 写没有应答（verify=false 时），但“读回 = 3”说明写入生效
+```
 
 只想看配置时可以：
 
@@ -183,7 +220,7 @@ make check             # 校验它是否最新（改了 params.json 必须重新
 cd tools/rmc/web && node --test     # 或 make hosttest-web
 ```
 
-38 项，零依赖（Node 18+ 的 `node:test`）：
+零依赖（Node 18+ 的 `node:test`）：
 
 - `crc16` / 29-bit ID / SLCAN 行编解码 / 参数类型编解码（与 Python `rmc` 的固定向量比对）；
 - 描述符分片（正常 / 重复帧 / 丢帧重试 / CRC / **整块突发投递**）、`>4` 字节读写分段、写后读回；
@@ -206,20 +243,21 @@ cd tools/rmc/web && node --test     # 或 make hosttest-web
 ```
 index.html / app.css / serve.py / package.json
 js/core/    crc, cb(协议常量/编解码), slcan_codec, slcan(WebSerial), bus(事务队列+收件箱),
-            endpoint(描述符/读写/动作), device, scan, motion, ota, mock(假设备)
+            endpoint(描述符/读写/动作), device, scan, motion, quick(校准/保存/重启的判定),
+            ota, mock(假设备)
 js/ui/      motion(控制台左), monitor(控制台右), tree(参数+备份), backup, firmware, chart, dom
 js/state.js js/main.js
 data/params_meta.json         # make web-meta 生成
 deploy/     nginx.conf / nginx-docker.conf / Dockerfile / docker-compose.yml
 tests/      *.test.mjs（node:test）+ bridge.py / real_device_smoke.mjs / csv_live_probe.mjs /
-            probe_config.mjs / csp_probe.mjs
-```
+            write_probe.mjs / probe_config.mjs / csp_probe.mjs```
 
 ## 排障
 
 | 现象 | 原因 / 处理 |
 | --- | --- |
-| 点「选择串口」没反应 / 提示不支持 | 不是 Chrome/Edge，或页面不是 https/localhost（`127.0.0.1` 也算安全上下文） |
+| 点「连接」没反应 / 提示不支持 | 不是 Chrome/Edge，或页面不是 https/localhost（`127.0.0.1` 也算安全上下文）；按钮只支持 CANable / SLCAN 适配器 |
+| 写参数报「写没有应答（长度/分段不匹配，或总线丢帧）」 | 2026-12-12 台架复盘：**旧固件**的 PARAM_WRITE 应答帧本身是坏的（ID `src` 变成 88、载荷多一个字节；`rmc` 的 Python 实现同样报错），写入其实已经生效。刷成当前分支固件后 ACK 恢复正确（`0x1087F804 1->254 [00 00 b6 00 00 00 00 00]`）。脚本仍然只等 400 ms 的 ACK、**以读回值为准**并提示一次，所以两种固件都能用。诊断：`node tools/rmc/web/tests/write_probe.mjs COMx config.input_mode 3` |
 | 以前会报「SLCAN 命令 S8 没有回应」 | 已修：canable2-fw 只回 `V` 的横幅，`S/O/C` 无应答，现在按可选应答处理 |
 | 速率填错报了 BEL，改对速率还是连不上 | 已修：`open()` 失败会释放串口/reader/writer，可以直接重连（以前要拔线或刷新页面） |
 | 顶栏「急停」之后电机还在按旧目标跑 | 已修：全局急停先 `stopLoop()` 再广播 `0xC0`；设备离开闭环 >2.5 s 也会自动停发 |

@@ -282,6 +282,13 @@ void init_controller_params(ControllerStruct *controller){
     controller->i_q_peak = I_MAX;
     controller->i_overload_cap = I_MAX;
     controller->i_lim_base = I_MAX;
+    /* 协议级覆盖复位：0x00 是 INPUT_MODE_INACTIVE，会让外环"忽略输入"，
+     * 所以上电必须显式设成 USE_CONFIG（全局结构体是零初始化的） */
+    controller->input_mode_override = INPUT_MODE_USE_CONFIG;
+    controller->pp_vel_limit = 0.0f;
+    controller->pp_accel_limit = 0.0f;
+    controller->pp_decel_limit = 0.0f;
+    controller->pv_ramp_rate = 0.0f;
     /* 低边采样窗口阈值（analog_sample / phase_current_law.h）：AR 运行期不变，
      * 所以在这里换算一次，40 kHz 中断里只剩一次比较。必须在 MX_TIM1_Init() 之后 */
     controller->i_min_low_ticks = (uint32_t)(I_SAMPLE_MIN_LOW_FRAC*(float)TIM_PWM->AR + 0.5f);
@@ -1114,8 +1121,15 @@ void zero_commands(ControllerStruct * controller){
 	controller->input_mode_prev = 0xFF;
 	controller->pos_trap.planned = 0;
 	controller->pos_trap.t = 0;
+	controller->pos_scurve.planned = 0;
 	controller->pos_filter.seeded = 0;
 	controller->t_ff_slew = 0;
+	/* 协议级覆盖（CANopen PP/PV）也回到"用用户配置" */
+	controller->input_mode_override = INPUT_MODE_USE_CONFIG;
+	controller->pp_vel_limit = 0;
+	controller->pp_accel_limit = 0;
+	controller->pp_decel_limit = 0;
+	controller->pv_ramp_rate = 0;
 	/* 位置软限位的“界外冻结”状态同样丢弃：下次切到 CSP 时按当时的实测位置
 	 * 重新判断（见 motion_seed） */
 	controller->pos_hold = 0;

@@ -1,0 +1,16 @@
+file,bytes,lines,role,auto_loaded_at_baseline,exists_final,claim_rows,restates_code,enforceable,judgement,stale,vendor
+AGENTS.md,94589,1146,root instructions,True,True,117,41,25,32,19,0
+CLAUDE.md,6592,57,root instructions (deleted),True,False,12,0,1,0,11,0
+README.md,6135,109,entry,False,True,11,6,1,3,1,0
+canopen/CHANGELOG.md,1505,27,changelog,False,True,5,4,0,1,0,0
+docs/DEV.md,244684,3393,developer/architecture/spec,False,True,193,77,25,69,22,0
+docs/README.md,5291,103,docs index,False,True,8,7,0,0,1,0
+docs/USER.md,86166,1352,user manual,False,True,117,15,33,50,19,0
+docs/parameters.md,58996,343,generated reference,False,True,19,19,0,0,0,0
+third_party/CANopenNode/MISRA.md,3461,140,vendor doc,False,True,25,0,0,0,0,25
+third_party/CANopenNode/VENDOR.md,1680,40,vendor doc,False,True,5,2,2,1,0,0
+tools/blcan_使用说明.md,6095,119,tool usage,False,True,9,7,0,2,0,0
+tools/lerobot_robot_cyberbeast/README.md,11235,270,tool/plugin reference,False,True,17,14,0,3,0,0
+tools/rmc/CHANGELOG.md,12642,184,changelog,False,True,12,11,0,1,0,0
+tools/rmc/README.md,35010,643,tool reference,False,True,22,18,0,2,2,0
+tools/rmc/web/README.md,19543,272,tool reference,False,True,16,9,0,5,2,0

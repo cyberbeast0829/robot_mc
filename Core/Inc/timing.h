@@ -74,7 +74,9 @@
 #define TIMING_H
 
 #include <stdint.h>
+#ifndef ISR_TIMING_HOST
 #include "n32h47x_48x.h"
+#endif
 
 /* 0 = no instrumentation at all; 0 on ISR_TIMING_SEGMENTS = totals only */
 #define ISR_TIMING_ENABLE   1
@@ -128,16 +130,26 @@ typedef struct{
 
 extern volatile IsrTiming isr_timing;
 
+/* CANopen 0x200C 的只读镜像：把 volatile 字段按普通 uint32 暴露给 OD
+ * （32 位对齐读写在 Cortex-M4 上是原子的；诊断值不需要 volatile 语义，
+ * 直接取地址会触发 -Wdiscarded-qualifiers）。 */
+#define ISR_TIMING_OD(field)	(*(uint32_t *)&(isr_timing.field))
+
 /* Enable the DWT cycle counter and seed the statistics.  Call once, after
  * SystemClock_Config() (SetSysClock() uses the counter for its startup delay and
  * zeroes it) and after MX_TIM1_Init() (the PWM period is read from the timer) */
 void isr_timing_init(void);
 
+#ifndef ISR_TIMING_HOST
 static inline uint32_t isr_timing_to_us(uint32_t cycles){
 	return (uint32_t)(((uint64_t)cycles*1000000u)/SystemCoreClock);
 }
+#endif
 
-#if ISR_TIMING_ENABLE
+#if defined(ISR_TIMING_HOST)
+/* Host build (tools/test_canopen.c): OD.c only needs the struct layout and
+ * the 0x200C mirror macro, so the DWT/device part is not compiled. */
+#elif ISR_TIMING_ENABLE
 
 static inline uint32_t isr_timing_now(void){
 	return DWT_CYCCNT;

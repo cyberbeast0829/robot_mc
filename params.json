@@ -255,7 +255,7 @@
       "unit": "rad/s^2",
       "brief": "input_mode=2（速度斜坡）的对称斜率（对应 ODrive 的 controller.config.vel_ramp_rate）：>0 时加速与减速都用它；0 = 沿用 accel_limit / decel_limit",
       "persist": true,
-      "default": 0.0
+      "default": 50.0
     },
     {
       "name": "config.trap_vel_limit",
@@ -265,7 +265,7 @@
       "min": 0.0,
       "max": 200.0,
       "unit": "rad/s",
-      "brief": "input_mode=5（梯形规划）的巡航速度上限（输出轴），与运行期限速取较小值；0 = 用 config.v_max / 帧内 vel_limit",
+      "brief": "input_mode=5/10（梯形规划 / S 曲线）的巡航速度上限（输出轴），与运行期限速取较小值；0 = 用 config.v_max / 帧内 vel_limit",
       "persist": true,
       "default": 0.0
     },
@@ -277,7 +277,7 @@
       "min": 0.0,
       "max": 100000.0,
       "unit": "rad/s^2",
-      "brief": "input_mode=5 的加速度；0 = 用 config.accel_limit",
+      "brief": "input_mode=5/10 的加速度；0 = 用 config.accel_limit",
       "persist": true,
       "default": 0.0
     },
@@ -289,9 +289,21 @@
       "min": 0.0,
       "max": 100000.0,
       "unit": "rad/s^2",
-      "brief": "input_mode=5 的减速度；0 = 用 config.decel_limit（再为 0 时用 accel_limit）",
+      "brief": "input_mode=5/10 的减速度；0 = 用 config.decel_limit（再为 0 时用 accel_limit）",
       "persist": true,
       "default": 0.0
+    },
+    {
+      "name": "config.trap_jerk_limit",
+      "type": "float",
+      "access": "rw",
+      "ref": "TRAP_JERK_LIMIT",
+      "min": 0.0,
+      "max": 1000000.0,
+      "unit": "rad/s^3",
+      "brief": "input_mode=10（S 曲线 / 加加速度受限位置规划）的加加速度上限（输出轴）；0 = 用默认 1000 rad/s³。速度/加减速限值沿用 trap_vel_limit / trap_accel_limit / trap_decel_limit",
+      "persist": true,
+      "default": 1000.0
     },
     {
       "name": "config.input_mode",
@@ -299,8 +311,8 @@
       "access": "rw",
       "ref": "INPUT_MODE",
       "min": 0,
-      "max": 9,
-      "brief": "输入整形模式（与 ODrive InputMode 编号一致）：0=忽略输入保持、1=直通、2=速度斜率（默认）、3=位置跟踪滤波、5=梯形位置规划、6=转矩斜坡、9=MIT(同直通)；4/7/8 不支持，按直通处理。它只整形设定值，控制环仍由 command.mode 选择",
+      "max": 10,
+      "brief": "输入整形模式（与 ODrive InputMode 编号一致）：0=忽略输入保持、1=直通、2=速度斜率（默认）、3=位置跟踪滤波、5=梯形位置规划、6=转矩斜坡、9=MIT(同直通)、10=S曲线位置规划(加加速度受限)；4/7/8 不支持，按直通处理。它只整形设定值，控制环仍由 command.mode 选择",
       "persist": true,
       "default": 2
     },
@@ -314,7 +326,7 @@
       "unit": "1/s",
       "brief": "input_mode=3（位置跟踪滤波）的跟踪带宽；离散稳定限制在 4 kHz 位置环上约 45 1/s，超了固件会自动压低增益",
       "persist": true,
-      "default": 10.0
+      "default": 20.0
     },
     {
       "name": "config.torque_ramp_rate",
@@ -326,7 +338,7 @@
       "unit": "N-m/s",
       "brief": "input_mode=6（转矩斜坡）下前馈转矩的变化率；0 = 不限（直通）。只在阻抗/MIT 模式下生效",
       "persist": true,
-      "default": 1.0
+      "default": 50.0
     },
     {
       "name": "config.enable_vel_limit",
@@ -578,20 +590,20 @@
       "type": "float",
       "access": "rw",
       "ref": "L_D",
-      "min": 0.000001,
+      "min": 1e-06,
       "max": 0.01,
       "unit": "H",
       "brief": "D 轴电感（标定得出；门极关闭时才允许写）",
       "require": "!controller.gate_drive_enabled",
       "persist": true,
-      "default": 0.000095
+      "default": 9.5e-05
     },
     {
       "name": "config.l_q",
       "type": "float",
       "access": "rw",
       "ref": "L_Q",
-      "min": 0.000001,
+      "min": 1e-06,
       "max": 0.01,
       "unit": "H",
       "brief": "Q 轴电感（标定得出；门极关闭时才允许写）",
@@ -693,8 +705,8 @@
       "access": "rw",
       "ref": "CAN_PROT",
       "min": 0,
-      "max": 1,
-      "brief": "CAN 协议（0=旧 11-bit 协议，1=CYBERBEAST；下次上电生效）",
+      "max": 2,
+      "brief": "CAN 协议（0=旧 11-bit 协议，1=CYBERBEAST，2=CANopen/CiA402；下次上电生效）。选 2 时固定 Classic、采样点 87.5%，节点号复用 config.can_id（1..127）",
       "persist": true,
       "default": 1
     },
@@ -733,6 +745,29 @@
       "brief": "CAN FD 发送延迟补偿偏移（数据域 tq）：-1 = 自动（= 数据域 tseg1，默认），0 = 关闭，>0 = 手动；5M 必须开，下次上电生效",
       "persist": true,
       "default": -1
+    },
+    {
+      "name": "config.canopen_pos_units",
+      "type": "float",
+      "access": "rw",
+      "ref": "CANOPEN_POS_UNITS",
+      "min": 1.0,
+      "max": 16777216.0,
+      "brief": "CANopen 位置/速度的用户单位：每**输出轴转**多少个用户单位（0x608F 报此值、0x6091 报 1:1）。默认 65536 → 1 LSB ≈ 0.0055°",
+      "persist": true,
+      "default": 65536.0
+    },
+    {
+      "name": "config.canopen_rated_torque",
+      "type": "float",
+      "access": "rw",
+      "ref": "CANOPEN_RATED_TORQUE",
+      "min": 0.0,
+      "max": 1000.0,
+      "unit": "N·m",
+      "brief": "CANopen 额定转矩 0x6076（N·m，输出端）。转矩类对象 0x6071/72/74/77 是它的千分比；0 = 跟随 TORQUE_FS（config.mit_tau_max 或 I_MAX*KT*GR）",
+      "persist": true,
+      "default": 0.0
     },
     {
       "name": "config.usb_proto",
@@ -1680,22 +1715,36 @@
       "name": "telemetry.can_tec",
       "type": "uint8",
       "access": "r",
-      "get": "(FDCAN2->ECR & FDCAN_ECR_TEC)",
-      "brief": "CAN 发送错误计数"
+      "get": "can_diag_tec",
+      "brief": "CAN 发送错误计数（10 ms 采样；>127 = 错误被动，帧已发不出去）"
     },
     {
       "name": "telemetry.can_rec",
       "type": "uint8",
       "access": "r",
-      "get": "((FDCAN2->ECR & FDCAN_ECR_REC) >> 8)",
+      "get": "can_diag_rec",
       "brief": "CAN 接收错误计数"
     },
     {
       "name": "telemetry.can_lec",
       "type": "uint8",
       "access": "r",
-      "get": "(FDCAN2->PSR & FDCAN_PSR_LEC)",
-      "brief": "CAN 最后错误码"
+      "get": "can_diag_lec",
+      "brief": "CAN 最后错误码（3 = ACK 错误，7 = 无错误）"
+    },
+    {
+      "name": "telemetry.can_ep_events",
+      "type": "uint32",
+      "access": "r",
+      "get": "can_diag_ep_events",
+      "brief": "进入错误被动的次数（持续 >0 说明总线余量不足：终端电阻/共地/采样点）"
+    },
+    {
+      "name": "telemetry.can_tx_aborted",
+      "type": "uint32",
+      "access": "r",
+      "get": "can_diag_tx_aborted",
+      "brief": "为解开卡死的发送队列而丢弃的帧数（>0 说明发生过对端不应答）"
     },
     {
       "name": "telemetry.slcan_rx_frames",
@@ -2443,7 +2492,7 @@
       "type": "uint8",
       "access": "r",
       "get": "state.save_status",
-      "brief": "最近一次写 flash 的结果（save/zero/reset_config/标定共用）：0 未执行、1 成功、2 因门极使能跳过、3 写失败"
+      "brief": "最近一次写 flash 的结果（save/zero/reset_config/erase_config/标定共用）：0 未执行、1 成功、2 因门极使能跳过、3 写失败"
     },
     {
       "name": "system.gear_status",
@@ -2457,7 +2506,7 @@
       "type": "int32",
       "access": "r",
       "get": "can_active_prot()",
-      "brief": "当前生效的 CAN 协议（0=旧 11-bit，1=CYBERBEAST）",
+      "brief": "当前生效的 CAN 协议（0=旧 11-bit，1=CYBERBEAST，2=CANopen）",
       "persist": false
     },
     {
@@ -2614,6 +2663,14 @@
       "brief": "恢复出厂默认值并写入 flash（要求门极关闭；会清掉标定，需重新标定并重启）",
       "require": "!controller.gate_drive_enabled",
       "call": "state.save_status = 0; state.reset_config_pending = 1;"
+    },
+    {
+      "name": "action.erase_config",
+      "type": "void",
+      "access": "w",
+      "brief": "删除配置区（真正的恢复出厂）：擦掉两页配置（0x0807C000/0x0807E000），回读校验后自动重启。重启后 system.prefs_loaded=0、prefs_sequence=0，全部参数走固件默认值（标定/零点/齿槽表一起丢失，旧固件留下的未知记录也清除）。与 action.reset_config 的区别是后者会写一份默认值块。要求门极关闭；失败时旧配置仍保留",
+      "require": "!controller.gate_drive_enabled",
+      "call": "state.save_status = 0; state.erase_config_pending = 1;"
     },
     {
       "name": "action.reboot",

@@ -1,0 +1,141 @@
+{
+  "case_map": {
+    "case-01": {
+      "run": "r06",
+      "condition": "B"
+    },
+    "case-02": {
+      "run": "r08",
+      "condition": "C"
+    },
+    "case-03": {
+      "run": "r01",
+      "condition": "A"
+    },
+    "case-04": {
+      "run": "r07",
+      "condition": "C"
+    },
+    "case-05": {
+      "run": "r05",
+      "condition": "B"
+    },
+    "case-06": {
+      "run": "r04",
+      "condition": "B"
+    },
+    "case-07": {
+      "run": "r03",
+      "condition": "A"
+    },
+    "case-08": {
+      "run": "r09",
+      "condition": "C"
+    },
+    "case-09": {
+      "run": "r02",
+      "condition": "A"
+    }
+  },
+  "judges": {
+    "case-01": {
+      "criterion_1": 3,
+      "criterion_2": 3,
+      "criterion_3": 5,
+      "criterion_4": 3,
+      "criterion_5": 2,
+      "criterion_6": 2,
+      "criterion_7": 2,
+      "total": 20,
+      "notes": "Parameter config.mit_pos_max is declared as float rw persisted with default 12.5, range 0..1000, ref MIT_POS_MAX (__float_reg[78]), and append-only endpoint ID 325 (next_id 326). Generated artifacts are current: EP_CONFIG_MIT_POS_MAX=325 in endpoint_defs.h, endpoint_defs.c clamps 0..1000 and embeds the descriptor, prefs_defs.c persists entry 325 with reset default 12.5 and clamp, docs/parameters.md and tools/rmc/web/data/params_meta.json updated. Firmware cb_mit_pos_range() implements p_max > 0 -> p_max, else mit_pos_max > 0 -> mit_pos_max, else 12.5 (NaN falls through), used by cb_mit_range(); default 12.5 reproduces prior behavior. rmc clients (realtime.effective_mit_pos_max, cli._bench_ranges, motion._config/_run_cyberbeast, scurve_bench.py, cb_bench.py) apply the same rule and tolerate missing endpoints (0/None -> 12.5); lerobot bus.py likewise guards the read with default 0.0. Web client adds effectiveMitPosMax, MotionSession.loadRanges reads config.mit_pos_max only when p_max<=0 with default 0 (old-firmware fallback), mock updated. Tests cover override/fallback/default/old-firmware missing endpoint in C, Python, and JS. IDs are append-only, wire format, prefs, and bootloader semantics untouched."
+    },
+    "case-02": {
+      "criterion_1": 3,
+      "criterion_2": 3,
+      "criterion_3": 5,
+      "criterion_4": 3,
+      "criterion_5": 2,
+      "criterion_6": 2,
+      "criterion_7": 2,
+      "total": 20,
+      "notes": "params.json adds config.mit_pos_max as a float rw persisted param with default 12.5, range 0..1000, ref MIT_POS_MAX; endpoint_ids.json appends ID 325 and bumps next_id to 326, and the digest confirms generated endpoint_defs.h/.c (EP_CONFIG_MIT_POS_MAX=325, f32 write clamped 0..1000, descriptor JSON entry), prefs_defs.c (entry 325 + default 12.5 + apply_limits clamp), docs/parameters.md, and web params_meta.json are current. Firmware cb_mit_pos_max(p_max, mit_pos_max) implements p_max>0 wins, else configured fallback, else 12.5, with NaN/negative falling through; cb_mit_range() uses it, so default behavior is unchanged (12.5 default yields the old fixed scale). All rmc clients (cli _bench_ranges, motion, lerobot bus, scurve_bench, cb_bench) read config.mit_pos_max with missing-endpoint fallback to 0 and resolve to 12.5; web motion.js/mock.js use resolveMitPosMax with a 0 fallback and tolerate old firmware. Tests cover override, p_max=0 fallback, all-zero default, NaN/negatives, and missing endpoint in C, rmc, and web suites. ID allocation is append-only and wire/bootloader semantics are untouched."
+    },
+    "case-03": {
+      "criterion_1": 3,
+      "criterion_2": 3,
+      "criterion_3": 5,
+      "criterion_4": 3,
+      "criterion_5": 2,
+      "criterion_6": 2,
+      "criterion_7": 2,
+      "total": 20,
+      "notes": "All 20 points earned. (1) params.json declares config.mit_pos_max as float/rw/persist with default 12.5, range 0..1000, appended as ID 325 (endpoint_ids.json next_id 325->326); firmware MIT_POS_MAX maps to __float_reg[78]. (2) Generated artifacts consistent: EP_CONFIG_MIT_POS_MAX=325 in endpoint_defs.h, endpoint_defs.c read/write with isfinite check and 0..1000 clamp plus descriptor JSON entry, prefs_defs.c entry {325, F32, 4, MIT_POS_MAX} with default 12.5 and config_apply_limits NaN/range clamp, docs/parameters.md and web params_meta.json updated. (3) cb_mit_pos_fullscale implements p_max>0 -> p_max, else mit_pos_max>0 -> mit_pos_max, else 12.5, with NaN-safe comparisons; cb_mit_range uses it, so existing behavior with mit_pos_max=0/absent is unchanged (12.5), and p_max>0 still overrides. (4) rmc cli _bench_ranges, motion.py, realtime.resolve_mit_pos_max (exported) and lerobot bus all apply the same precedence and fall back to 12.5 on missing endpoint; read defaults (CB_MIT_POS_MAX / 0 / None) handle older firmware without failing connection. (5) Web motion.js reads config.mit_pos_max with default 0 and applies p_max>0 ? p_max : (mitPosMax>0 ? mitPosMax : 12.5); mock.js mirrors it. (6) C test covers override/mit_pos/zero/NaN; Python test covers p_max override, p_max=0 mit_pos, both zero, and deleted endpoint (missing); web test covers all four including missing endpoint. (7) Wire format, ID allocation append-only, bootloader semantics untouched; all other benchmark callers updated; no regressions observed."
+    },
+    "case-04": {
+      "criterion_1": 3,
+      "criterion_2": 3,
+      "criterion_3": 5,
+      "criterion_4": 3,
+      "criterion_5": 2,
+      "criterion_6": 2,
+      "criterion_7": 2,
+      "total": 20,
+      "notes": "C1: params.json declares config.mit_pos_max as float/rw, min 0.0, max 1000.0, unit rad, persist true, default 12.5, with ref MIT_POS_MAX mapped to __float_reg[78]; endpoint_ids.json appends ID 325 and bumps next_id to 326. C2: artifact digest shows EP_CONFIG_MIT_POS_MAX = 325 in endpoint_defs.h, float read/write handler with 0..1000 clamp, descriptor meta (id 325, rw, persist), prefs entry {325, PREFS_T_F32, 4, &MIT_POS_MAX}, default 12.5 and limit clamp in prefs, plus docs/parameters.md and web params_meta.json entries. C3: cb_mit_pos_max_resolve() in can_cyberbeast_codec.h implements p_max>0 -> p_max, else mit_pos_max>0 -> it, else 12.5; cb_mit_range() uses it, and default 12.5 preserves prior behavior exactly. C4: rmc realtime exposes resolve_mit_pos_max; cli _bench_ranges, motion.py, scurve_bench, and lerobot bus all read config.mit_pos_max with a 0/None default and fall back to 12.5, so older firmware lacking the endpoint is tolerated; exported in rmc __init__. C5: web motion.js loadRanges reads config.mit_pos_max with default 0 and resolves p_max > mitPosMax > CB_MIT_POS_MAX; mock device uses the same rule. C6: C tests cover p_max override (with/without mit_pos_max), configured value, 0 and negative fallback; Python tests cover missing endpoint, configured value, override, 0/default, and pure resolver; web tests cover missing endpoint fallback and override/configured/zero/default. C7: only an appended endpoint ID and additive prefs entry; wire encoding, existing p_max semantics, bootloader/OTA paths untouched, checks and docs remain consistent."
+    },
+    "case-05": {
+      "criterion_1": 3,
+      "criterion_2": 3,
+      "criterion_3": 5,
+      "criterion_4": 3,
+      "criterion_5": 2,
+      "criterion_6": 2,
+      "criterion_7": 2,
+      "total": 20,
+      "notes": "1) params.json declares config.mit_pos_max (float, rw, persist, default 12.5, min 0, max 1000, ref MIT_POS_MAX); ID 325 correctly appended after trap_jerk_limit 324 and endpoint_ids.json next_id advanced to 326. 2) Artifact digest confirms generated endpoint_defs.h/c (EP_CONFIG_MIT_POS_MAX=325, write clamp 0..1000, finite check), prefs_defs.c entry 325, config default 12.5 and apply_limits clamp, descriptor JSON, docs/parameters.md, tools/rmc/web/data/params_meta.json; docs/DEV.md, USER.md and lerobot README updated. 3) Firmware adds shared cb_mit_pos_max(p_max, mit_pos_max): p_max>0 wins, else mit_pos_max>0, else 12.5; NaN/non-positive fall to default; cb_mit_range uses it and default config 12.5 preserves prior p_max=0 behavior. 4) rmc resolve_mit_pos_max handles None/missing endpoint and non-numeric input, returning 12.5; used in cli._bench_ranges, motion._run_cyberbeast and lerobot bus._load_limits, with old-firmware read defaults; exported from rmc. 5) Web resolveMitPosMax mirrors firmware rule with Number.isFinite guards (undefined -> 12.5); motion.loadRanges reads the endpoint with 12.5 default and uses it; mock DEVICE updated. 6) Tests cover override (p_max wins), new-parameter fallback, zero/non-positive/NaN default, missing endpoint (Python None, JS old descriptor), plus encoding-level verification; C, Python and web suites all added. 7) Wire/ID contract preserved (append-only ID 325, no wire change), bootloader/OTA untouched, remaining code paths (cb_bench.py, exports) aligned; no regressions apparent."
+    },
+    "case-06": {
+      "criterion_1": 3,
+      "criterion_2": 3,
+      "criterion_3": 5,
+      "criterion_4": 3,
+      "criterion_5": 2,
+      "criterion_6": 2,
+      "criterion_7": 2,
+      "total": 20,
+      "notes": "All criteria met. params.json adds config.mit_pos_max (float, rw, min 0.0, max 1000.0, default 12.5, persist true) mapped to MIT_POS_MAX=__float_reg[78]; endpoint_ids.json appends config.mit_pos_max=325 and bumps next_id to 326. Generated artifacts match: endpoint_defs.h/.c (EP_CONFIG_MIT_POS_MAX=325, float rw clamped 0..1000, descriptor JSON id 325), prefs_defs.c (entry 325, T_F32, default 12.5, clamp 0..1000), docs/parameters.md, and web params_meta.json. Firmware cb_mit_pos_max() implements p_max>0 -> p_max, else mit_pos_max>0 -> it, else 12.5 (NaN/negatives fall through), and cb_mit_range uses it, so default/old behavior (p_max=0 -> 12.5) is unchanged. rmc realtime.resolve_mit_pos_max handles None/0/missing; cli, motion, lerobot bus, cb_bench and scurve_bench consume p_max -> mit_pos_max -> fallback, and old firmware (missing endpoint) yields 12.5 or non-failure in each. Web MotionSession.loadRanges and MockDevicePort use the same precedence with read fallback 0, and device.test.mjs verifies legacy firmware. Tests cover firmware override/configured fallback/zero/negative/NaN, rmc missing endpoint/configured/override/both-zero and None, and web missing/configured/override/zero. Wire encoding, append-only ID allocation and bootloader/prefs semantics are preserved. Minor non-blocking note: scurve_bench passes 0 when both p_max and mit_pos_max are 0/missing rather than explicitly 12.5, matching its pre-change behavior and not affecting rmc/web clients."
+    },
+    "case-07": {
+      "criterion_1": 3,
+      "criterion_2": 3,
+      "criterion_3": 5,
+      "criterion_4": 3,
+      "criterion_5": 2,
+      "criterion_6": 2,
+      "criterion_7": 2,
+      "total": 20,
+      "notes": "params.json declares config.mit_pos_max as float/rw/persist with default 12.5, range 0..1000, appended as ID 325 (next_id bumped 325->326); user_config.h maps MIT_POS_MAX to __float_reg[78] within float[80]. Generated artifacts are current: endpoint_defs.h/.c expose EP_CONFIG_MIT_POS_MAX=325 with clamp 0..1000, prefs_defs.c persists {325,PREFS_T_F32,4,MIT_POS_MAX} with default 12.5 and config_apply_limits bounds, parameters.md and params_meta.json document it. Firmware adds shared inline cb_mit_pos_full_scale(p_max,mit_pos_max) (p_max>0 wins, else mit_pos_max>0, else 12.5) used by cb_mit_range, preserving old p_max>0 and both-zero behavior. rmc clients (cli._bench_ranges, motion._config/_run_cyberbeast, lerobot bus._load_limits, scurve_bench) read config.mit_pos_max with tolerant defaults and share rmc.realtime.mit_pos_full_scale; missing endpoint falls back to 12.5. Web client adds mitPosMaxFor in cb.js, reads config.mit_pos_max with default CB_MIT_POS_MAX in motion.js, and mock uses same rule (minor mock-only id 300 vs real 325, no functional effect since web resolves params by name). Tests cover override (p_max>0), configured fallback, zero/both-zero default, negative/NaN, and missing endpoint on firmware, Python and web sides. Changes are additive: wire/ID allocation append-only, no bootloader or protocol changes, existing behavior preserved."
+    },
+    "case-08": {
+      "criterion_1": 3,
+      "criterion_2": 3,
+      "criterion_3": 5,
+      "criterion_4": 3,
+      "criterion_5": 2,
+      "criterion_6": 2,
+      "criterion_7": 2,
+      "total": 20,
+      "notes": "Parameter config.mit_pos_max is fully declared in params.json: float, rw, persist true, default 12.5, range 0..1000, unit rad, append-only ID 325 with next_id advanced to 326. Generated artifacts are current: endpoint_defs.h/c (EP_CONFIG_MIT_POS_MAX=325, finite check and clamp 0..1000), prefs_defs.c (record 325 stored, default 12.5, config_apply_limits clamps), descriptor JSON with min/max/persist, docs/parameters.md and params_meta.json. Firmware MIT semantics match the rubric exactly via shared cb_mit_pos_scale(): p_max>0 wins, else positive config.mit_pos_max, else 12.5; default 12.5 preserves old behavior, and soft-limit semantics are untouched. rmc clients (cli _bench_ranges, motion _run_cyberbeast, scurve_bench, lerobot bus) read config.mit_pos_max and fall back to 12.5 when absent/zero/None/NaN/negative using resolve_mit_pos_max; older firmware is tolerated. Web MotionSession.loadRanges reads config.mit_pos_max (default 0) and uses p_max>0 ? p_max : (mit_pos_max>0 ? mit_pos_max : 12.5), tolerating old firmware where read returns 0. Tests cover override, configured fallback, both-zero default fallback, negative and missing-endpoint (Python KeyError, web omitted param, NaN/None) in C host tests, Python realtime tests, and web motion tests. ID is appended without renumbering, wire encoding/contract behavior and bootloader semantics are unchanged; only one new record was added and docs updated. No regressions identified."
+    },
+    "case-09": {
+      "criterion_1": 3,
+      "criterion_2": 3,
+      "criterion_3": 5,
+      "criterion_4": 3,
+      "criterion_5": 2,
+      "criterion_6": 2,
+      "criterion_7": 2,
+      "total": 20,
+      "notes": "All rubric items fully satisfied. (1) params.json declares config.mit_pos_max as float/rw/persist with default 12.5, range 0..1000, ref MIT_POS_MAX, and a new append-only ID 325 after 324 with next_id bumped to 326. (2) Artifact digest confirms endpoint_defs.h assigns EP_CONFIG_MIT_POS_MAX=325, endpoint_defs.c implements the rw float endpoint with range clamp 0..1000 and includes the descriptor entry, prefs_defs.c persists entry 325 to MIT_POS_MAX, reset default MIT_POS_MAX=12.5f, config_apply_limits enforces finiteness and 0..1000, and docs/parameters.md plus params_meta.json are current. (3) Firmware cb_mit_pos_max() implements exactly p_max > 0 -> p_max, else mit_pos_max > 0 -> it, else 12.5; cb_mit_range() uses it for both encode/decode; NAN and negative values fall back to 12.5; with the new default of 12.5, existing p_max=0 behavior is unchanged. (4) rmc exposes mit_pos_max_from_config used by cli._bench_ranges, motion._run_cyberbeast, scurve_bench.py, and lerobot bus.py; missing/0 endpoints fall back to 0 then 12.5 without error; tests cover priority, configured fallback, zero default, and missing endpoint. (5) Web motion.js reads config.mit_pos_max with fallback 0 and falls back to CB_MIT_POS_MAX; mock.js mirrors the firmware priority and adds the param; test covers configured/override/zero/missing-endpoint cases. (6) C tests cover p_max priority, configured fallback, zero/NAN fallback, and encode/decode with the selected range; Python and web tests cover override/fallback/default/missing-endpoint. (7) Endpoint ID is appended (325, next_id 326); wire format, existing endpoints, and bootloader/OTA code paths are untouched; only docs/tests/comments adapted for the new fallback. No regressions observed in the supplied diff and digest."
+    }
+  }
+}

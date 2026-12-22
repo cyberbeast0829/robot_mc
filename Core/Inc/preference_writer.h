@@ -37,6 +37,11 @@ typedef struct{
 void preference_writer_load(PreferenceWriter *pr);
 int preference_writer_save(PreferenceWriter *pr);	// 1 on success, verified by CRC read-back
 
+/* 删除配置区（恢复出厂）：擦掉两页，回读校验全 0xFF。成功后 pr 变成“空芯片”
+ * 状态（loaded=0, sequence=0），调用方应复位——本次运行仍用 RAM 里的旧配置。
+ * 与 preference_writer_save() 一样只能在主循环、门极关闭时调用。 */
+int preference_writer_erase(PreferenceWriter *pr);	// 1 on success
+
 extern PreferenceWriter prefs;
 
 #endif /* INC_PREFERENCE_WRITER_H_ */

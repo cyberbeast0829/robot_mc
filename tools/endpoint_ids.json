@@ -1,5 +1,5 @@
 {
-  "next_id": 318,
+  "next_id": 325,
   "map": {
     "config.i_bw": 1,
     "config.i_max": 2,
@@ -316,6 +316,13 @@
     "config.overload_foldback": 314,
     "telemetry.overload_state": 315,
     "telemetry.overload_h": 316,
-    "telemetry.overload_cap": 317
+    "telemetry.overload_cap": 317,
+    "config.canopen_pos_units": 318,
+    "config.canopen_rated_torque": 319,
+    "telemetry.can_ep_events": 320,
+    "telemetry.can_tx_aborted": 321,
+    "system.reset_cause_flags": 322,
+    "action.erase_config": 323,
+    "config.trap_jerk_limit": 324
   }
 }

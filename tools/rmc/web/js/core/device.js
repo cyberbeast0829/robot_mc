@@ -5,10 +5,10 @@ import { EndpointClient, EpError } from './endpoint.js';
 import { isAction, isReadable, isWritable, sameValue, toJsonValue } from './cb.js';
 
 export class Device {
-	constructor(bus, nodeId) {
+	constructor(bus, nodeId, { onWarn = null } = {}) {
 		this.bus = bus;
 		this.node = nodeId;
-		this.client = new EndpointClient(bus, nodeId);
+		this.client = new EndpointClient(bus, nodeId, { onWarn });
 		this.descriptor = [];
 		this.byName = new Map();
 		this.byId = new Map();

@@ -133,6 +133,32 @@ def test_multiple_nodes_share_one_can_bus_use_node_identity():
         second_bus.shutdown()
 
 
+def test_write_falls_back_to_read_back_when_ack_is_missing():
+    """旧固件的 PARAM_WRITE ACK 帧是坏的（收不到）：写入本身生效，应以读回值判定。"""
+    channel = "rmc_no_write_ack_test"
+    bus = can.Bus(interface="virtual", channel=channel)
+    fake = FakeDevice(bus, False, no_write_ack=True).start()
+    dev = None
+    try:
+        dev = Device(can_interface="virtual", can_channel=channel, timeout=0.3)
+        dev.fetch_descriptor()
+        # 只写端点没有可读回的值：仍然按"写没有应答"报错（也不该把设备标成 ack_broken）
+        with pytest.raises(EpError):
+            dev.write("config.wo", 1.5)
+        assert dev.link._ack_broken is False
+        # 可读端点：等不到 ACK 就以读回值为准
+        assert dev.write("config.f", 4.0) == 4.0
+        assert fake.values[10] == 4.0
+        assert dev.link._ack_broken is True          # 确认过这台设备不回 ACK
+        # 限幅也照样体现（读回 5.0）
+        assert dev.write("config.f", 99.0) == 5.0
+    finally:
+        if dev is not None:
+            dev.close()
+        fake.stop()
+        bus.shutdown()
+
+
 def test_can_nodes_with_duplicate_serial_are_not_merged():
     """两块电机板可能报告同一个 UID；CAN 名称必须按 node_id 区分。"""
     channel = "rmc_duplicate_serial_test"

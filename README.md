@@ -11,6 +11,10 @@
 - 配置持久化：ID-keyed TLV，双页 ping-pong + CRC32；**OTA 升级只擦 app 区时，
   配置和标定都会保留**。
 
+适配关节模组信息：
+- CBA03手册：https://cyberbeast.feishu.cn/docx/EUvKde8aFomfRhx26PLc6HLCnSc
+- CBA03购买链接：https://e.tb.cn/h.jri24cGq0P2aCrb?tk=5B6k69WASyu
+
 ## 构建
 
 ```bash
@@ -18,7 +22,7 @@ make              # build/robot_mc.elf/.hex/.bin
 make DEBUG=1      # -Og -g3
 make size         # 段大小
 make check        # 生成的参数表/文档是否最新（提交前跑）
-make hosttest     # 主机单测（prefs_codec，不需要板子）
+make hosttest     # 主机单测（prefs/CAN/控制律/CANopen，不需要板子）
 make flash        # J-Link；可覆盖 JLINK_DEVICE/JLINK_IF/JLINK_SPEED
 make clean
 ```
@@ -96,4 +100,14 @@ MIT 条款只要求一件事：分发本软件或其派生作品时，**必须�
 | Nations N32H47x 标准外设库 / USBFSD | `Drivers/`、`Core/Src/usb*.c` | Nations Technologies Inc. 版权声明（见各文件头） |
 | STM32CubeMX 生成的外设初始化 | `Core/Src/{adc,tim,usart,gpio,spi}.c` 等 | BSD 3-Clause（STMicroelectronics） |
 | CMSIS | `Drivers/CMSIS/` | Apache-2.0（ARM） |
+| **CANopenNode（CANopen / CiA 301 + CiA 402 协议栈）** | `third_party/CANopenNode/` | **Apache-2.0**（v4.1，commit `ac21407`；全文见该目录 `LICENSE`，版本/编译清单/改动说明见该目录 `VENDOR.md`） |
 | 移植自 ODrive 的算法（`motion_law`、`dual_gear`、`cogging_law`、标定、梯形规划等） | `Core/Inc`、`Core/Src` | MIT（ODrive Robotics） |
+
+`third_party/CANopenNode/` 是**原样 vendor** 的上游代码，**未做任何修改**——本地适配
+全部在 `Core/Inc/CO_driver_target.h`（`CO_CONFIG_*` 裁剪）、`Core/Src/CO_driver_n32.c`
+（CAN 驱动）和 `Core/Src/canopen_glue.c`（调度/协议表）里，这样升级 = 重新拷贝 + diff。
+
+按 Apache-2.0 第 4 条，分发本固件（**源码或编译出的 .bin/.hex 都算**）时需要随附
+`third_party/CANopenNode/LICENSE` 的副本，并保留该目录下各源文件的版权头；固件出货时
+把这份 LICENSE 放进发布包/随机文档即可。若将来修改了 vendored 文件，还须在被改文件上
+注明。Apache-2.0 **不是 copyleft**，因此包含该组件的整体固件仍可按上面的 MIT 条款分发。

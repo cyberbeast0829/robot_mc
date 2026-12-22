@@ -49,8 +49,22 @@ endif
 ######################################
 # sources  (same set as the Keil project)
 ######################################
+# CANopenNode v4.1 (third_party/CANopenNode, Apache-2.0).  Only the objects
+# enabled in Core/Inc/CO_driver_target.h are compiled; the rest of the vendored
+# tree is inert (see third_party/CANopenNode/VENDOR.md).
+CANOPEN_SOURCES = \
+third_party/CANopenNode/CANopen.c \
+third_party/CANopenNode/301/CO_NMT_Heartbeat.c \
+third_party/CANopenNode/301/CO_Emergency.c \
+third_party/CANopenNode/301/CO_SDOserver.c \
+third_party/CANopenNode/301/CO_SYNC.c \
+third_party/CANopenNode/301/CO_PDO.c \
+third_party/CANopenNode/301/CO_ODinterface.c \
+third_party/CANopenNode/301/CO_fifo.c
+
 C_SOURCES = \
 $(wildcard Core/Src/*.c) \
+$(CANOPEN_SOURCES) \
 Drivers/CMSIS/core/arm_common_tables.c \
 $(wildcard Drivers/n32h47x_48x_std_periph_driver/src/*.c) \
 $(wildcard Drivers/n32h47x_48x_usbfsd_driver/src/*.c)
@@ -73,6 +87,7 @@ C_DEFS = \
 
 C_INCLUDES = \
 -ICore/Inc \
+-Ithird_party/CANopenNode \
 -IDrivers/CMSIS/core \
 -IDrivers/CMSIS/device \
 -IDrivers/n32h47x_48x_std_periph_driver/inc \
@@ -97,22 +112,30 @@ LDFLAGS = $(MCU) -specs=nano.specs -u _printf_float -T$(LDSCRIPT) $(LIBS) \
 ######################################
 # build rules  (objects mirror the source tree, so basenames need not be unique)
 ######################################
+# mkdir -p only works when make runs under a POSIX shell.  On Windows (cmd.exe)
+# use the if-not-exist form so `make` and `make clean && make` work natively.
+ifeq ($(OS),Windows_NT)
+MKDIR_P = if not exist "$(patsubst %\,%,$(subst /,\,$(1)))" mkdir "$(patsubst %\,%,$(subst /,\,$(1)))"
+else
+MKDIR_P = mkdir -p $(1)
+endif
+
 OBJECTS  = $(addprefix $(BUILD_DIR)/,$(C_SOURCES:.c=.o))
 OBJECTS += $(addprefix $(BUILD_DIR)/,$(ASM_SOURCES:.S=.o))
 
 all: $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex $(BUILD_DIR)/$(TARGET).bin
 
 $(BUILD_DIR)/%.o: %.c Makefile | $(BUILD_DIR)
-	@mkdir -p $(dir $@)
+	@$(call MKDIR_P,$(dir $@))
 	$(CC) -c $(CFLAGS) $< -o $@
 
 # .S is preprocessed by the compiler; .s is assembled directly
 $(BUILD_DIR)/%.o: %.S Makefile | $(BUILD_DIR)
-	@mkdir -p $(dir $@)
+	@$(call MKDIR_P,$(dir $@))
 	$(AS) -c $(ASFLAGS) $< -o $@
 
 $(BUILD_DIR)/%.o: %.s Makefile | $(BUILD_DIR)
-	@mkdir -p $(dir $@)
+	@$(call MKDIR_P,$(dir $@))
 	$(AS) -c $(ASFLAGS) $< -o $@
 
 $(BUILD_DIR)/$(TARGET).elf: $(OBJECTS) Makefile $(LDSCRIPT)
@@ -126,7 +149,7 @@ $(BUILD_DIR)/%.bin: $(BUILD_DIR)/%.elf
 	$(CP) -O binary -S $< $@
 
 $(BUILD_DIR):
-	mkdir -p $@
+	@$(call MKDIR_P,$(BUILD_DIR))
 
 size: $(BUILD_DIR)/$(TARGET).elf
 	$(SZ) $<
@@ -160,7 +183,20 @@ web-meta:
 web-meta-check:
 	$(PYTHON) tools/gen_web_meta.py --params params.json --out tools/rmc/web/data/params_meta.json --check
 
-check: endpoints-check web-meta-check
+# CANopen object dictionary: canopen/od.json -> Core/Inc/OD.h + Core/Src/OD.c
+canopen:
+	$(PYTHON) tools/gen_canopen_od.py
+
+canopen-check:
+	$(PYTHON) tools/gen_canopen_od.py --check
+
+# 把 AGENTS.md 里原来只能靠人记住的约束（Makefile/Keil 源码同步、ISR 禁阻塞调用、
+# flash 归属、链接/散列地址、CANopen 配置与 vendor 文件校验、根指令预算）变成失败检查。
+contracts-check:
+	$(PYTHON) tools/repo_contracts.py
+	$(PYTHON) tools/test_repo_contracts.py
+
+check: endpoints-check canopen-check web-meta-check contracts-check
 
 ######################################
 # host tests
@@ -181,6 +217,8 @@ HOSTTEST_MTPA = $(BUILD_DIR)/test_mtpa
 HOSTTEST_SLCAN = $(BUILD_DIR)/test_slcan_codec
 HOSTTEST_STALL = $(BUILD_DIR)/test_stall_law
 HOSTTEST_OL = $(BUILD_DIR)/test_overload_law
+HOSTTEST_CANOPEN = $(BUILD_DIR)/test_canopen
+HOSTTEST_CIA402 = $(BUILD_DIR)/test_cia402
 
 hosttest: $(BUILD_DIR)
 	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_prefs_codec.c Core/Src/prefs_codec.c -lm -o $(HOSTTEST)
@@ -209,12 +247,17 @@ hosttest: $(BUILD_DIR)
 	./$(HOSTTEST_STALL)
 	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_overload_law.c -lm -o $(HOSTTEST_OL)
 	./$(HOSTTEST_OL)
+	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -DISR_TIMING_HOST -ICore/Inc -Ithird_party/CANopenNode tools/test_canopen.c $(CANOPEN_SOURCES) Core/Src/OD.c -o $(HOSTTEST_CANOPEN)
+	./$(HOSTTEST_CANOPEN)
+	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_cia402.c -o $(HOSTTEST_CIA402)
+	./$(HOSTTEST_CIA402)
 
 # 上位机侧的 CAN 传输（rmc 包）：用 python-can 的 virtual 总线模拟设备，
 # 不需要硬件/适配器，但要 `pip install python-can`（所以不并进 hosttest）。
 # tools/mc_ep.py 已经是转发到 rmc 的 shim，所以这条覆盖的就是 rmc 的实现。
 hosttest-py:
 	$(PYTHON) tools/test_mc_ep_can.py
+	$(PYTHON) tools/canopen_test.py selftest
 
 # rmc 包（tools/rmc，PyPI: robotmc）自己的测试：描述符/分片读写/属性树/tab 补全。
 # 需要 `pip install pytest python-can`。
@@ -268,8 +311,12 @@ flash-openocd: $(BUILD_DIR)/$(TARGET).elf
 	$(OPENOCD) $(OPENOCD_ARGS) -c "program $< verify reset exit"
 
 clean:
+ifeq ($(OS),Windows_NT)
+	@if exist "$(subst /,\,$(BUILD_DIR))" rmdir /s /q "$(subst /,\,$(BUILD_DIR))"
+else
 	rm -rf $(BUILD_DIR)
+endif
 
 -include $(OBJECTS:.o=.d)
 
-.PHONY: all clean flash flash-pyocd flash-openocd size endpoints endpoints-check check hosttest hosttest-py hosttest-rmc
+.PHONY: all clean flash flash-pyocd flash-openocd size endpoints endpoints-check canopen canopen-check contracts-check check hosttest hosttest-py hosttest-rmc hosttest-web

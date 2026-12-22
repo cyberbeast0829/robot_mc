@@ -68,6 +68,7 @@ export function mountMotion(ctx, root) {
 		onclick: () => {
 			const current = Number(inPosition.value) || 0;
 			inPosition.value = (current + delta).toFixed(4);
+			commitAll();      // 点动是一次完整操作，立即生效
 			updateTargetHint();
 		},
 	});
@@ -91,12 +92,24 @@ export function mountMotion(ctx, root) {
 			el('span', { class: 'hint' }, 'A（电机端）')),
 	};
 
+	// 目标值的"提交"语义：见 bindTarget()。
+	const pendingHint = el('div', { class: 'hint', text: '目标/限幅输入框：回车或点别处（失焦）后生效' });
+
+	// 输入整形（config.input_mode）跟着"模式"放在一起：它与控制模式必须配套，
+	// 放在实时参数卡里离得太远，用户改模式时根本注意不到。
+	const modeInput = el('select', { id: 'mv-input-mode', title: '输入整形（config.input_mode）：必须与控制模式配套' },
+		...INPUT_MODES.map(([v, text]) => el('option', { value: String(v), selected: v === 2 }, text)));
+	const modeState = el('span', { id: 'mv-input-state', class: 'state' });
+	// 输入整形的"当前值"（界面 select 与它同步，避免两边分叉）
+	let appliedInputMode = 2;
+
 	const rangeLabel = el('div', { class: 'hint', text: '尚未读取配置。' });
 	const cardControl = el('div', { class: 'card' },
 		el('h3', {}, '控制 ', rangeLabel),
 		el('div', { class: 'row' }, el('label', {}, '模式'), modeSelect),
+		el('div', { class: 'row' }, el('label', {}, '输入整形'), modeInput, modeState),
 		fields.pos, fields.jog, fields.velLimit, fields.velocity, fields.torque,
-		fields.current, fields.limit,
+		fields.current, fields.limit, pendingHint,
 		el('div', { class: 'row' }, el('label', {}, '下发频率'), inRate,
 			el('span', { class: 'hint' }, 'Hz')),
 		el('div', { class: 'row' }, btnLoad, btnHere),
@@ -106,14 +119,10 @@ export function mountMotion(ctx, root) {
 
 	// ---- 实时参数卡 --------------------------------------------------------
 	const liveGrid = el('div', { class: 'liveparam' });
-	const modeInput = el('select', { id: 'mv-input-mode' },
-		...INPUT_MODES.map(([v, text]) => el('option', { value: String(v), selected: v === 2 }, text)));
-	const modeState = el('span', { id: 'mv-input-state', class: 'state' });
 	const btnSave = el('button', { id: 'mv-save', text: '保存到 flash', onclick: () => save() });
 	const cardLive = el('div', { class: 'card' },
 		el('h3', {}, '实时参数 ', el('span', { class: 'hint' }, '改完立即生效（无需失能）')),
 		liveGrid,
-		el('div', { class: 'row' }, el('label', {}, '输入整形'), modeInput, modeState),
 		el('div', { class: 'row' }, btnSave));
 
 	// ---- 反馈卡 ------------------------------------------------------------
@@ -139,11 +148,33 @@ export function mountMotion(ctx, root) {
 		fields.torque.style.display = mode === 'torque' ? '' : 'none';
 		fields.current.style.display = mode === 'current' ? '' : 'none';
 		fields.limit.style.display = (mode === 'csp' || mode === 'csv') ? '' : 'none';
+		// 只让用户选当前模式允许的输入整形（与 ensureInputMode 的硬约束一致）
+		const rule = INPUT_MODE_RULES[mode];
+		for (const option of modeInput.options) {
+			option.disabled = !!rule && !rule.allow.includes(Number(option.value));
+		}
 		updateTargetHint();
 	}
-	modeSelect.addEventListener('change', () => {
-		updateFields();
-		ensureInputMode(modeSelect.value);
+	// 控制模式 ↔ 输入整形必须配套：切模式时先把它改成该模式的合法值，改不动就**回退模式**
+	// （宁可不让切，也不能出现"CSP 配着速度斜坡"这种"目标给了环不跟"的状态）。
+	let appliedMode = modeSelect.value;
+	modeSelect.addEventListener('change', async () => {
+		const wanted = modeSelect.value;
+		if (wanted === appliedMode) return;
+		updateFields();                       // 先让字段跟着切，失败再退回去
+		modeSelect.disabled = true;
+		let ok = false;
+		try {
+			ok = await ensureInputMode(wanted, { strict: true });
+		} finally {
+			modeSelect.disabled = false;
+		}
+		if (!ok) {
+			modeSelect.value = appliedMode;
+			updateFields();
+			return;
+		}
+		appliedMode = wanted;
 	});
 	inPosition.addEventListener('input', () => updateTargetHint());
 	// 运行中改任何输入都立即生效：下发循环每拍调用 readTarget() 重新读界面
@@ -151,42 +182,129 @@ export function mountMotion(ctx, root) {
 		if (running && session) session.startLoop(readTarget, Number(inRate.value) || 50);
 	});
 	updateFields();
+	// 还没连设备时也先把输入整形对齐到当前模式（默认 CSP → 3 位置滤波），
+	// 免得界面上停着一个"不允许"的值。
+	ensureInputMode(modeSelect.value);
 
-	function numOf(input, fallback = 0) {
-		const value = Number(input.value);
-		return Number.isFinite(value) ? value : fallback;
+	// ---- 目标值的提交语义 --------------------------------------------------
+	//
+	// 用户输入 100 时会依次经过 1 / 10 / 100。如果每拍都拿输入框的当前值当目标，
+	// 电机会真的按 1 → 10 → 100 RPM 走一遍。所以输入框只写 committed，**回车或失焦**
+	// （number/text 输入的 change 事件）才提交；下发循环只读 committed。
+	// 点动按钮、微调箭头（spinner）本身是一次完整操作，提交即生效。
+	const committed = {
+		positionRev: 0, velLimitRpm: 30, velocityRpm: 30,
+		torqueOut: 0.2, currentA: 1, curLimitA: 4,
+	};
+	const bindings = [];
+
+	/** 空串/非数字 → NaN（Number('') 是 0，会把清空当成"目标 0"）。 */
+	function parseNum(text, { min = null } = {}) {
+		const raw = String(text ?? '').trim();
+		if (!raw) return NaN;
+		const value = Number(raw);
+		if (!Number.isFinite(value)) return NaN;
+		return min === null ? value : Math.max(min, value);
 	}
 
-	/** 从界面读当前目标；下发循环每拍调用 → 转着也能改目标/限幅。 */
+	function refreshPending() {
+		let pending = 0;
+		for (const bind of bindings) {
+			const value = bind.parse(bind.input.value);
+			const differs = !(Number.isFinite(value) && value === committed[bind.key]);
+			bind.input.classList.toggle('pending', differs);
+			if (differs) pending++;
+		}
+		pendingHint.textContent = pending
+			? `${pending} 个输入框还没生效：按回车或点别处（失焦）后下发`
+			: '目标/限幅输入框：回车或点别处（失焦）后生效';
+		pendingHint.className = pending ? 'hint warn' : 'hint';
+	}
+
+	/** 把输入框绑到 committed：input 只标"待生效"，change（回车/失焦）才提交。 */
+	function bindTarget(input, key, parse) {
+		const bind = { input, key, parse };
+		bindings.push(bind);
+		const commit = () => {
+			const value = parse(input.value);
+			if (!Number.isFinite(value)) {
+				// 非法/空输入不做提交，并回退到上一个已生效的值（否则界面和目标会不一致）
+				if (Number.isFinite(committed[key])) input.value = String(committed[key]);
+				refreshPending();
+				return;
+			}
+			const changed = value !== committed[key];
+			committed[key] = value;
+			if (String(input.value).trim() !== String(value)) input.value = String(value);
+			refreshPending();
+			if (changed && running) store.log('info', `${key} → ${value}（已生效）`);
+		};
+		input.addEventListener('input', refreshPending);
+		input.addEventListener('change', commit);  // number 输入：回车 / 失焦 / 点 spinner
+		input.addEventListener('keydown', (event) => {
+			if (event.key !== 'Enter') return;
+			event.preventDefault();
+			commit();
+			input.blur();
+		});
+		return bind;
+	}
+
+	bindTarget(inPosition, 'positionRev', (text) => parseNum(text));
+	bindTarget(inVelLimit, 'velLimitRpm', (text) => parseNum(text, { min: 0 }));
+	bindTarget(inVelocity, 'velocityRpm', (text) => parseNum(text));
+	bindTarget(inTorque, 'torqueOut', (text) => parseNum(text));
+	bindTarget(inCurrent, 'currentA', (text) => parseNum(text));
+	bindTarget(inLimit, 'curLimitA', (text) => parseNum(text, { min: 0 }));
+	refreshPending();
+
+	/** 程序改过输入框（读配置 / 目标=当前位置 / 点动）后，把 committed 同步过来。 */
+	function commitAll({ log = false } = {}) {
+		let changed = false;
+		for (const bind of bindings) {
+			const value = bind.parse(bind.input.value);
+			if (!Number.isFinite(value) || value === committed[bind.key]) continue;
+			committed[bind.key] = value;
+			changed = true;
+		}
+		refreshPending();
+		if (log && changed && running) store.log('info', '目标已更新（随界面输入生效）');
+		return changed;
+	}
+
+	/** 下发循环每拍调用：只返回**已提交**的目标（回车/失焦之后的值）。 */
 	function readTarget() {
 		const mode = modeSelect.value;
-		if (mode === 'csp' && !Number.isFinite(Number(inPosition.value))) return null;
-		return {
-			mode,
-			positionRev: numOf(inPosition),
-			velLimitRpm: Math.max(0, numOf(inVelLimit, 30)),
-			velocityRpm: numOf(inVelocity),
-			torqueOut: numOf(inTorque),
-			currentA: numOf(inCurrent),
-			curLimitA: Math.max(0, numOf(inLimit, 4)),
-		};
+		if (mode === 'csp' && !Number.isFinite(committed.positionRev)) return null;
+		return { mode, ...committed };
 	}
 
-	/** 控制模式与输入整形必须配套：不配套时自动改成该模式的默认值。 */
-	async function ensureInputMode(mode) {
-		const pick = pickInputMode(mode, modeInput.value);
+	/**
+	 * 控制模式与输入整形必须配套：不配套时改成该模式的默认合法值。
+	 * `strict` 时要求**设备真的接受**了这个值（读回也在允许集里），否则返回 false，
+	 * 调用方（切模式）据此回退模式——宁可不让切，也不留下不匹配的组合。
+	 */
+	async function ensureInputMode(mode, { strict = false } = {}) {
+		const rule = INPUT_MODE_RULES[mode];
+		if (!rule) return true;
+		const pick = pickInputMode(mode, appliedInputMode);
 		if (!pick || !pick.changed) return true;
 		const wanted = pick.value;
 		if (!device) {
-			modeInput.value = String(wanted);
+			// 还没连设备：只能改界面。这是能做到的全部，算成功（真正的配对检查在
+			// enable()/run() 里，那时一定已经有 device）。
+			setInputModeValue(wanted);
 			return true;
 		}
 		try {
 			const readBack = Number(await device.write('config.input_mode', wanted));
-			modeInput.value = String(readBack);
-			modeState.textContent = '已自动改为 ' + readBack;
+			if (!rule.allow.includes(readBack)) {
+				throw new Error(`设备回报 ${readBack}，不在 ${rule.allow.join('/')} 之内`);
+			}
+			setInputModeValue(readBack);
+			modeState.textContent = `已自动改为 ${readBack}`;
 			modeState.className = 'state ok';
-			const text = `${mode.toUpperCase()} 模式下输入整形只能是 ${pick.allow.join('/')}，`
+			const text = `${mode.toUpperCase()} 模式下输入整形只能是 ${rule.allow.join('/')}，`
 				+ `已自动改为 ${readBack}（${INPUT_MODE_LABEL[readBack] || readBack}）`;
 			store.log('warn', text);
 			toast(text, '', 6000);
@@ -194,14 +312,22 @@ export function mountMotion(ctx, root) {
 		} catch (error) {
 			modeState.textContent = error.message.slice(0, 24);
 			modeState.className = 'state err';
-			toast('自动设置输入整形失败：' + error.message, 'err', 8000);
+			toast(`没法把输入整形切到 ${rule.allow.join('/')}：${error.message}`
+				+ (strict ? `\n已保持原模式（${appliedMode.toUpperCase()}）。` : ''), 'err', 9000);
 			return false;
 		}
 	}
 
+	/** 输入整形的当前值（界面 + 变量一起改，保证两边不分叉）。 */
+	function setInputModeValue(value) {
+		const number = Number(value);
+		if (Number.isFinite(number)) appliedInputMode = number;
+		modeInput.value = String(appliedInputMode);
+	}
+
 	function updateTargetHint() {
 		const status = session ? session.status() : null;
-		const target = Number(inPosition.value);
+		const target = parseNum(inPosition.value, { min: null });
 		if (!status || !Number.isFinite(status.posRad)) {
 			posHint.textContent = '';
 			return;
@@ -260,6 +386,7 @@ export function mountMotion(ctx, root) {
 			const ranges = await session.loadRanges(device);
 			rangesLoaded = true;
 			inLimit.value = String(Math.min(Number(inLimit.value) || 4, ranges.iMax || 12));
+			commitAll();
 			const softMax = Number(await device.readOptional('config.p_max'));
 			const softMin = Number(await device.readOptional('config.p_min'));
 			const limited = Number.isFinite(softMax) && Number.isFinite(softMin) && softMax > softMin;
@@ -284,6 +411,7 @@ export function mountMotion(ctx, root) {
 			return;
 		}
 		inPosition.value = TURNS(status.posRad).toFixed(4);
+		commitAll();
 		if (notify) toast('目标已设为当前位置', 'ok', 2500);
 		updateTargetHint();
 	}
@@ -345,6 +473,9 @@ export function mountMotion(ctx, root) {
 			toast('先使能再运行', 'err');
 			return;
 		}
+		// 点「运行」会把焦点从输入框移走（change 已提交），这里再兜一次：
+		// 键盘触发/程序化点击时也保证用的是界面上看到的值。
+		commitAll();
 		const mode = modeSelect.value;
 		const target = readTarget();
 		if (!target) {
@@ -463,25 +594,38 @@ export function mountMotion(ctx, root) {
 
 	// 输入整形的写入只挂一次（元素在 mount 时创建、跨重连复用；挂在
 	// buildLiveParams 里会在每次 setup() 叠加一个监听器，一次改动写 N 遍）。
+	//
+	// 反方向的约束也在这里：手动改输入整形时，值必须在**当前控制模式**的允许集里，
+	// 否则回退（不许用一次点击把设备留在"CSP + 速度斜坡"这种不匹配状态）。
 	modeInput.addEventListener('change', async () => {
-		if (!device) return;
-		const value = Number(modeInput.value);
+		const wanted = Number(modeInput.value);
+		const rule = INPUT_MODE_RULES[modeSelect.value];
+		if (rule && !rule.allow.includes(wanted)) {
+			setInputModeValue(appliedInputMode);
+			modeState.textContent = `不匹配 ${wanted}`;
+			modeState.className = 'state err';
+			toast(`${modeSelect.value.toUpperCase()} 模式的输入整形只能是 ${rule.allow.join('/')}。`
+				+ `要保持 ${wanted} 请先换成支持它的控制模式。`, 'err', 9000);
+			return;
+		}
+		if (!device) {
+			setInputModeValue(wanted);
+			return;
+		}
 		try {
-			const readBack = await device.write('config.input_mode', value);
+			const readBack = Number(await device.write('config.input_mode', wanted));
+			if (rule && !rule.allow.includes(readBack)) {
+				throw new Error(`设备回报 ${readBack}，不在 ${rule.allow.join('/')} 之内`);
+			}
+			setInputModeValue(readBack);
 			modeState.textContent = '已生效';
 			modeState.className = 'state ok';
 			store.log('info', `config.input_mode = ${readBack}`);
-			const rule = INPUT_MODE_RULES[modeSelect.value];
-			if (rule && !rule.allow.includes(Number(readBack))) {
-				const text = `注意：${modeSelect.value.toUpperCase()} 模式只用 ${rule.allow.join('/')}，`
-					+ `点「运行」时会自动改成 ${rule.fallback}`;
-				modeState.textContent = '不匹配 ' + readBack;
-				modeState.className = 'state err';
-				toast(text, '', 6000);
-			}
 		} catch (error) {
+			setInputModeValue(appliedInputMode);
 			modeState.textContent = error.message.slice(0, 24);
 			modeState.className = 'state err';
+			toast('写入输入整形失败：' + error.message, 'err', 8000);
 		}
 	});
 
@@ -499,7 +643,10 @@ export function mountMotion(ctx, root) {
 			}
 		}
 		const mode = await device.readOptional('config.input_mode');
-		if (mode !== undefined) modeInput.value = String(Number(mode));
+		if (mode !== undefined) setInputModeValue(mode);
+		// 设备里的值可能跟当前控制模式不配套（换过模式、别的工具改过）：对齐它，
+		// 保证"CSP 配位置滤波 / CSV 配速度斜坡"这类配套关系始终成立。
+		await ensureInputMode(modeSelect.value);
 	}
 
 	async function save() {

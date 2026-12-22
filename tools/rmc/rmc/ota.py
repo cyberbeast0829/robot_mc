@@ -8,6 +8,8 @@
   · 上电后只有 200 ms 的握手窗口（`ID 0x128` + `0x7F`），收到就停在升级模式；
     `action.enter_bootloader_mode` 用 magic cookie 让 App 复位后直接停在升级模式。
   · **只擦/写 `0x08008000..0x0807BFFF`**：整片擦会连 bootloader 和两页配置一起清掉。
+    唯一的例外是 `erase_config_pages()`：它只擦 `CONFIG_PAGES`（0x0807C000/
+    0x0807E000）两页配置，用来在 App 连不上时做"恢复出厂"。
 
 `tools/blcan.py` 是 bootloader 仓库里的独立脚本；本模块是 rmc 内置的同功能实现，
 命令行入口是 `rmc flash`，库入口是 `rmc.ota.upgrade()` / `rmc.ota.enter_bootloader()`。
@@ -47,6 +49,14 @@ FLASH_BASE = 0x08000000
 PAGE_SIZE = 0x2000              # 8 KB 页
 APP_BASE = 0x08008000           # 32 KB 的 OpenBootloader 之后
 APP_END = 0x0807C000            # 配置页 A 的起点（app 区到 0x0807BFFF）
+
+# 恢复出厂要擦的两页配置（A/B ping-pong，见 preference_writer.c）。
+# 页号从 FLASH_BASE 起按 PAGE_SIZE 编号：62 = 0x0807C000，63 = 0x0807E000。
+CONFIG_PAGE_START = (APP_END - FLASH_BASE) // PAGE_SIZE
+CONFIG_PAGE_COUNT = 2
+CONFIG_PAGES = tuple(range(CONFIG_PAGE_START, CONFIG_PAGE_START + CONFIG_PAGE_COUNT))
+CONFIG_BASE = APP_END
+CONFIG_END = FLASH_BASE + (CONFIG_PAGE_START + CONFIG_PAGE_COUNT) * PAGE_SIZE
 
 RESET_SETTLE = 0.8              # enter_bootloader 应答后多久认为 App 已经停住
 VERIFY_BLOCK = 64               # 回读校验的块大小：帧突发越长越容易被适配器丢帧
@@ -280,13 +290,23 @@ class Bootloader:
     # -- 命令 -------------------------------------------------------------
 
     def sync(self, timeout: Optional[float] = None) -> None:
-        """握手。老 bootloader 的 ACK 发在 ID 0x000（TxHeader 未更新），两种都认。"""
+        """握手。老 bootloader 的 ACK 发在 ID 0x000（TxHeader 未更新），两种都认。
+
+        N32 OpenBootloader 在协议检测完成后再收到 SYNC（ID 0x128）会把它当成
+        未知命令并回 NACK；这表示 bootloader 已经在命令模式，可以继续，不应
+        当作握手失败。HPM 版本也兼容这个处理。
+        """
         self.flush()
         self._send(self.sync_id, bytes([SYNC_BYTE]))
         _rx, data = self._recv((self.sync_id, 0x000), timeout=timeout)
-        if not data or data[0] != ACK:
+        if not data:
+            raise BootloaderError("SYNC 没有拿到 ACK/NACK（无数据）")
+        if data[0] == NACK:
+            self.log("SYNC 返回 NACK（bootloader 已在命令模式），继续")
+            return
+        if data[0] != ACK:
             raise BootloaderError("SYNC 没有拿到 ACK（%s）"
-                                  % ("无数据" if not data else "0x%02X" % data[0]))
+                                  % ("0x%02X" % data[0]))
 
     def get_version(self) -> Tuple[int, bytes]:
         self._command(CMD_GET_VERSION, b"")
@@ -406,7 +426,7 @@ def wait_for_sync(bus, seconds: float, timeout: float = 0.15,
     while True:
         try:
             client.sync(timeout=timeout)
-            log("bootloader 握手成功（SYNC ACK）")
+            log("bootloader 握手成功")
             return True
         except BootloaderError:
             pass
@@ -464,7 +484,7 @@ def _sync_with_retry(client: Bootloader, attempts: int, log: Log,
     for index in range(max(1, attempts)):
         try:
             client.sync(timeout=timeout)
-            log("bootloader 握手成功（SYNC ACK）")
+            log("bootloader 握手成功")
             return
         except BootloaderError as error:
             last = error
@@ -549,6 +569,63 @@ def _verify_chunk(client: Bootloader, address: int, expected: bytes,
         if attempt == 0 and not _resync(client, log):
             break
     raise BootloaderError("回读校验失败：%s%s" % (detail, LEFT_BOOTLOADER_HINT))
+
+
+def _verify_config_page(client: Bootloader, address: int, log: Log) -> None:
+    """整页回读确认已擦成 0xFF（256 字节一块，bootloader 单次读取上限）。"""
+    erased = b"\xFF" * 256
+    for offset in range(0, PAGE_SIZE, 256):
+        chunk_address = address + offset
+        try:
+            data = client.read_memory(chunk_address, 256)
+        except BootloaderError as error:
+            if not _resync(client, log):
+                raise BootloaderError(
+                    "回读配置页 0x%08X 失败：%s%s"
+                    % (chunk_address, error, LEFT_BOOTLOADER_HINT))
+            data = client.read_memory(chunk_address, 256)
+        if data != erased:
+            index = next(pos for pos, value in enumerate(data) if value != 0xFF)
+            raise BootloaderError(
+                "配置页 0x%08X 没有被擦掉（0x%08X 读到 0x%02X，期望 0xFF）。\n"
+                "  这个 bootloader 可能只允许擦 App 区；这种情况只能用 J-Link"
+                " 只擦 0x%08X..0x%08X，\n"
+                "  不要整片擦（会连 OpenBootloader 一起清掉）。"
+                % (address, chunk_address + index, data[index],
+                   CONFIG_BASE, CONFIG_END - 1))
+
+
+def erase_config_pages(bus, *, timeout: float = 1.5, erase_timeout: float = 120.0,
+                       verify: bool = True, go_addr: Optional[int] = None,
+                       log: Optional[Log] = None) -> Dict:
+    """在 OpenBootloader 里擦掉两页配置（`rmc erase-config` 的实现）。
+
+    只擦 `CONFIG_PAGES`（0x0807C000/0x0807E000），**不碰 bootloader 和 App 区**，
+    也不做 mass erase。擦完 App 下次启动会看到 `prefs_loaded=false`，参数/零点/
+    标定全部走默认值。`go_addr` 非 None 时擦完直接跳转（默认 `APP_BASE`）。
+
+    调用前设备必须停在 bootloader；握手失败会抛 `BootloaderError`。
+    返回 `{"pages", "addresses", "verified", "go_addr"}`。
+    """
+    log = log or _no_log
+    client = Bootloader(bus, timeout=timeout, log=log)
+    _sync_with_retry(client, 3, log)
+    pages = list(CONFIG_PAGES)
+    log("擦除配置页 %s（0x%08X..0x%08X）…" % (pages, CONFIG_BASE, CONFIG_END - 1))
+    _erase_with_retry(client, pages, erase_timeout, 2, log)
+    if verify:
+        for page in pages:
+            _verify_config_page(client, FLASH_BASE + page * PAGE_SIZE, log)
+        log("配置页回读确认：已全部擦成 0xFF")
+    if go_addr is not None:
+        client.go(go_addr)
+        log("已跳转到 0x%08X" % go_addr)
+    return {
+        "pages": pages,
+        "addresses": [FLASH_BASE + page * PAGE_SIZE for page in pages],
+        "verified": bool(verify),
+        "go_addr": go_addr,
+    }
 
 
 def upgrade(firmware: str, *, bus=None,
@@ -658,8 +735,9 @@ def upgrade(firmware: str, *, bus=None,
 __all__ = [
     "APP_BASE", "APP_END", "PAGE_SIZE", "FLASH_BASE", "BOOTLOADER_BITRATE",
     "SYNC_ID", "RESET_SETTLE", "VERIFY_BLOCK", "RECOVERY_WAIT",
-    "LEFT_BOOTLOADER_HINT", "BootloaderError", "Bootloader", "FirmwareSegment",
-    "load_firmware", "parse_intel_hex", "validate_image", "validate_pages",
-    "pages_for", "parse_page_list", "open_bootloader_bus", "wait_for_sync",
-    "enter_bootloader", "upgrade",
+    "CONFIG_PAGE_START", "CONFIG_PAGE_COUNT", "CONFIG_PAGES", "CONFIG_BASE",
+    "CONFIG_END", "LEFT_BOOTLOADER_HINT", "BootloaderError", "Bootloader",
+    "FirmwareSegment", "load_firmware", "parse_intel_hex", "validate_image",
+    "validate_pages", "pages_for", "parse_page_list", "open_bootloader_bus",
+    "wait_for_sync", "enter_bootloader", "erase_config_pages", "upgrade",
 ]

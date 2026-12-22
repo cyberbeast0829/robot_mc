@@ -32,13 +32,14 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.pos_ff_gain` | 139 | float | rw |  | 0.0 .. 2.0 | 1.0 | 是 | CSP 帧间速度前馈系数（指令差分的比例）；1.0 = 全前馈，0 = 关闭 |
 | `config.accel_limit` | 140 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 200.0 | 是 | 速度设定值的**加速**斜率限制（输出轴），input_mode=2 时生效；TRAP_TRAJ（5）优先用自己的 config.trap_accel_limit。0 = 关闭。非零默认值能在指令阶跃时压住电流冲击，对稳态无影响。⚠ 它同时也是 CSP 不过冲的前提：50 时 1 rad 阶跃过冲 4.8%、2 rad 22.9%，200 时降到 0.1% / 1.5%（2026-11-16 台架） |
 | `config.decel_limit` | 181 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 200.0 | 是 | 速度设定值的**减速**斜率限制（输出轴）；0 = 与 accel_limit 相同（不单独限制）。input_mode=2 时生效 |
-| `config.vel_ramp_rate` | 210 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 0.0 | 是 | input_mode=2（速度斜坡）的对称斜率（对应 ODrive 的 controller.config.vel_ramp_rate）：>0 时加速与减速都用它；0 = 沿用 accel_limit / decel_limit |
-| `config.trap_vel_limit` | 211 | float | rw | rad/s | 0.0 .. 200.0 | 0.0 | 是 | input_mode=5（梯形规划）的巡航速度上限（输出轴），与运行期限速取较小值；0 = 用 config.v_max / 帧内 vel_limit |
-| `config.trap_accel_limit` | 212 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 0.0 | 是 | input_mode=5 的加速度；0 = 用 config.accel_limit |
-| `config.trap_decel_limit` | 213 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 0.0 | 是 | input_mode=5 的减速度；0 = 用 config.decel_limit（再为 0 时用 accel_limit） |
-| `config.input_mode` | 182 | int32 | rw |  | 0 .. 9 | 2 | 是 | 输入整形模式（与 ODrive InputMode 编号一致）：0=忽略输入保持、1=直通、2=速度斜率（默认）、3=位置跟踪滤波、5=梯形位置规划、6=转矩斜坡、9=MIT(同直通)；4/7/8 不支持，按直通处理。它只整形设定值，控制环仍由 command.mode 选择 |
-| `config.input_bw` | 183 | float | rw | 1/s | 1.0 .. 200.0 | 10.0 | 是 | input_mode=3（位置跟踪滤波）的跟踪带宽；离散稳定限制在 4 kHz 位置环上约 45 1/s，超了固件会自动压低增益 |
-| `config.torque_ramp_rate` | 184 | float | rw | N-m/s | 0.0 .. 10000.0 | 1.0 | 是 | input_mode=6（转矩斜坡）下前馈转矩的变化率；0 = 不限（直通）。只在阻抗/MIT 模式下生效 |
+| `config.vel_ramp_rate` | 210 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 50.0 | 是 | input_mode=2（速度斜坡）的对称斜率（对应 ODrive 的 controller.config.vel_ramp_rate）：>0 时加速与减速都用它；0 = 沿用 accel_limit / decel_limit |
+| `config.trap_vel_limit` | 211 | float | rw | rad/s | 0.0 .. 200.0 | 0.0 | 是 | input_mode=5/10（梯形规划 / S 曲线）的巡航速度上限（输出轴），与运行期限速取较小值；0 = 用 config.v_max / 帧内 vel_limit |
+| `config.trap_accel_limit` | 212 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 0.0 | 是 | input_mode=5/10 的加速度；0 = 用 config.accel_limit |
+| `config.trap_decel_limit` | 213 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 0.0 | 是 | input_mode=5/10 的减速度；0 = 用 config.decel_limit（再为 0 时用 accel_limit） |
+| `config.trap_jerk_limit` | 324 | float | rw | rad/s^3 | 0.0 .. 1000000.0 | 1000.0 | 是 | input_mode=10（S 曲线 / 加加速度受限位置规划）的加加速度上限（输出轴）；0 = 用默认 1000 rad/s³。速度/加减速限值沿用 trap_vel_limit / trap_accel_limit / trap_decel_limit |
+| `config.input_mode` | 182 | int32 | rw |  | 0 .. 10 | 2 | 是 | 输入整形模式（与 ODrive InputMode 编号一致）：0=忽略输入保持、1=直通、2=速度斜率（默认）、3=位置跟踪滤波、5=梯形位置规划、6=转矩斜坡、9=MIT(同直通)、10=S曲线位置规划(加加速度受限)；4/7/8 不支持，按直通处理。它只整形设定值，控制环仍由 command.mode 选择 |
+| `config.input_bw` | 183 | float | rw | 1/s | 1.0 .. 200.0 | 20.0 | 是 | input_mode=3（位置跟踪滤波）的跟踪带宽；离散稳定限制在 4 kHz 位置环上约 45 1/s，超了固件会自动压低增益 |
+| `config.torque_ramp_rate` | 184 | float | rw | N-m/s | 0.0 .. 10000.0 | 50.0 | 是 | input_mode=6（转矩斜坡）下前馈转矩的变化率；0 = 不限（直通）。只在阻抗/MIT 模式下生效 |
 | `config.enable_vel_limit` | 185 | bool | rw |  | — | 1 | 是 | 速度设定值限幅总开关：false 时 CSV/CSP/帧内 vel_limit 都不再受 config.v_max 约束（此时 command.v_des 的物理范围是 ±200 rad/s）。默认 true |
 | `config.enable_torque_vel_lim` | 186 | bool | rw |  | — | 0 | 是 | 阻抗/力矩/电流模式下的速度限制开关：打开后按 i_q <= (v_max - v)·vel_gain 限制推力，防止超过 v_max（默认关，与改动前行为一致） |
 | `config.enable_mtpa` | 287 | bool | rw |  | — | 0 | 是 | MTPA（每安培最大转矩）总开关：凸极电机（Ld<Lq）在 d 轴注入负电流，用磁阻转矩换更高的每安培转矩，转矩指令保持不变。默认关；SPM 电机（凸极指数 i_max·\|Ld-Lq\|/λ < 0.02）开了也自动退化为恒等；惯量/齿槽标定期间自动跳过。收益读 telemetry.mtpa_gain |
@@ -71,10 +72,12 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.can_id` | 23 | int32 | rw |  | 0 .. 127 | 1 | 是 | CAN 节点 ID |
 | `config.can_master` | 24 | int32 | rw |  | 0 .. 127 | 0 | 是 | CAN 主站 ID |
 | `config.can_timeout` | 25 | int32 | rw | ms | 0 .. 100000 | 100 | 是 | CAN 命令超时（毫秒，0 = 关闭）；超时后清零 p_des/v_des/kp/kd/t_ff |
-| `config.can_prot` | 120 | int32 | rw |  | 0 .. 1 | 1 | 是 | CAN 协议（0=旧 11-bit 协议，1=CYBERBEAST；下次上电生效） |
+| `config.can_prot` | 120 | int32 | rw |  | 0 .. 2 | 1 | 是 | CAN 协议（0=旧 11-bit 协议，1=CYBERBEAST，2=CANopen/CiA402；下次上电生效）。选 2 时固定 Classic、采样点 87.5%，节点号复用 config.can_id（1..127） |
 | `config.can_baud` | 121 | int32 | rw | bit/s | 50000 .. 5000000 | 1000000 | 是 | CAN 波特率：≤1M 为 Classic CAN（该速率），>1M 为 CAN FD（仲裁域固定 1M，数据域=本值）；下次上电生效 |
 | `config.can_hb_ms` | 122 | int32 | rw | ms | 0 .. 10000 | 100 | 是 | CYBERBEAST 心跳周期（0 = 关闭） |
 | `config.can_tdc` | 162 | int32 | rw | tq | -1 .. 31 | -1 | 是 | CAN FD 发送延迟补偿偏移（数据域 tq）：-1 = 自动（= 数据域 tseg1，默认），0 = 关闭，>0 = 手动；5M 必须开，下次上电生效 |
+| `config.canopen_pos_units` | 318 | float | rw |  | 1.0 .. 16777216.0 | 65536.0 | 是 | CANopen 位置/速度的用户单位：每**输出轴转**多少个用户单位（0x608F 报此值、0x6091 报 1:1）。默认 65536 → 1 LSB ≈ 0.0055° |
+| `config.canopen_rated_torque` | 319 | float | rw | N·m | 0.0 .. 1000.0 | 0.0 | 是 | CANopen 额定转矩 0x6076（N·m，输出端）。转矩类对象 0x6071/72/74/77 是它的千分比；0 = 跟随 TORQUE_FS（config.mit_tau_max 或 I_MAX*KT*GR） |
 | `config.usb_proto` | 292 | int32 | rw |  | 0 .. 1 | 1 | 是 | USB CDC 协议模式，下次上电生效：0 = native（ASCII 菜单 + 0xAA endpoint），1 = SLCAN（CANable 2.0 兼容虚拟 CAN 口，默认）。SLCAN 模式下菜单/printf 走 USART3，endpoint 走 vendor interface 或 CAN |
 | `config.m_zero` | 26 | int32 | rw |  | — | 0 | 是 | 机械零位编码器计数（门极关闭时才允许写）。会同时平移双编参考（ps_set_m_zero），所以断电再上电的位置仍然连续 |
 | `config.e_zero` | 27 | int32 | rw |  | — | 0 | 是 | 电角度零点编码器计数（门极关闭时才允许写） |
@@ -183,9 +186,11 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `telemetry.mechanical_power` | 178 | float | r | W | — | — | 否 | 机械功率 = 输出端转矩 × 输出轴角速度（>0 输出机械功，<0 回馈） |
 | `telemetry.sensor_mode` | 179 | uint8 | r |  | — | — | 否 | 位置传感器模式：本固件只有 SPI 编码器 + PLL，恒为 0（无无感/混合估计器） |
 | `telemetry.resistance` | 62 | float | r | Ohm | — | — | 否 | 温度观测器估计电阻 |
-| `telemetry.can_tec` | 63 | uint8 | r |  | — | — | 否 | CAN 发送错误计数 |
+| `telemetry.can_tec` | 63 | uint8 | r |  | — | — | 否 | CAN 发送错误计数（10 ms 采样；>127 = 错误被动，帧已发不出去） |
 | `telemetry.can_rec` | 64 | uint8 | r |  | — | — | 否 | CAN 接收错误计数 |
-| `telemetry.can_lec` | 65 | uint8 | r |  | — | — | 否 | CAN 最后错误码 |
+| `telemetry.can_lec` | 65 | uint8 | r |  | — | — | 否 | CAN 最后错误码（3 = ACK 错误，7 = 无错误） |
+| `telemetry.can_ep_events` | 320 | uint32 | r |  | — | — | 否 | 进入错误被动的次数（持续 >0 说明总线余量不足：终端电阻/共地/采样点） |
+| `telemetry.can_tx_aborted` | 321 | uint32 | r |  | — | — | 否 | 为解开卡死的发送队列而丢弃的帧数（>0 说明发生过对端不应答） |
 | `telemetry.slcan_rx_frames` | 293 | uint32 | r |  | — | — | 否 | SLCAN 通道转发的帧数（总线 RX + 控制器自身 TX 回显） |
 | `telemetry.slcan_tx_frames` | 294 | uint32 | r |  | — | — | 否 | SLCAN 主机注入/上总线的帧数 |
 | `telemetry.slcan_dropped` | 295 | uint32 | r |  | — | — | 否 | SLCAN 因缓冲满/USB 未就绪/非法帧丢弃的计数 |
@@ -296,9 +301,9 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `system.config_schema` | 117 | uint16 | r |  | — | — | 否 | 配置记录的格式版本（PREFS_SCHEMA），用于升级迁移 |
 | `system.prefs_loaded` | 70 | bool | r |  | — | — | 否 | 是否从 flash 成功加载过配置 |
 | `system.inertia_status` | 153 | uint8 | r |  | — | — | 否 | 惯量标定状态：0 未跑 / 1 运行中（约 3 s：连测 3 次取中位 + 进出电机模式）/ 2 成功（结果在 config.inertia）/ 3 关节本来就在动 / 4 突破电流超时（卡住或摩擦过大）/ 5 台阶太短（样本不足）或超时 / 6 激励不足（斜率不可信）/ 7 进不了电机模式 |
-| `system.save_status` | 119 | uint8 | r |  | — | — | 否 | 最近一次写 flash 的结果（save/zero/reset_config/标定共用）：0 未执行、1 成功、2 因门极使能跳过、3 写失败 |
+| `system.save_status` | 119 | uint8 | r |  | — | — | 否 | 最近一次写 flash 的结果（save/zero/reset_config/erase_config/标定共用）：0 未执行、1 成功、2 因门极使能跳过、3 写失败 |
 | `system.gear_status` | 205 | int8 | r |  | — | — | 否 | 最近一次齿轮式双编动作的结果：0 未执行、1 成功、-1 齿数/方向配置非法、-2 还没有参考（先 action.gear_capture）、-3 副编码器没响应、-4 门极使能时被拒绝 |
-| `system.can_prot_active` | 123 | int32 | r |  | — | — | 否 | 当前生效的 CAN 协议（0=旧 11-bit，1=CYBERBEAST） |
+| `system.can_prot_active` | 123 | int32 | r |  | — | — | 否 | 当前生效的 CAN 协议（0=旧 11-bit，1=CYBERBEAST，2=CANopen） |
 | `system.can_fd` | 124 | bool | r |  | — | — | 否 | 当前是否以 CAN FD 运行 |
 | `system.usb_proto` | 297 | int32 | r |  | — | — | 否 | 当前实际运行的 USB CDC 协议（0=native，1=SLCAN）；与 config.usb_proto 对应，但只有重启后才更新 |
 | `system.slcan_state` | 298 | int32 | r |  | — | — | 否 | SLCAN 通道状态：0=关闭，1=打开，2=监听（L/M1） |
@@ -324,6 +329,7 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `action.motor_mode` | 75 | function | w |  | — | — | 否 | 进入电机模式（仅菜单状态，且 config.pre_calibrated 必须为 true） |
 | `action.calibrate` | 76 | function | w |  | — | — | 否 | 进入标定（相序/极对数、编码器零位与 LUT、R/L/Ld-Lq/磁链；仅菜单状态）。成功后自动置 config.pre_calibrated 并保存；失败不写 flash 且保持未标定 |
 | `action.reset_config` | 126 | function | w |  | — | — | 否 | 恢复出厂默认值并写入 flash（要求门极关闭；会清掉标定，需重新标定并重启） |
+| `action.erase_config` | 323 | function | w |  | — | — | 否 | 删除配置区（真正的恢复出厂）：擦掉两页配置（0x0807C000/0x0807E000），回读校验后自动重启。重启后 system.prefs_loaded=0、prefs_sequence=0，全部参数走固件默认值（标定/零点/齿槽表一起丢失，旧固件留下的未知记录也清除）。与 action.reset_config 的区别是后者会写一份默认值块。要求门极关闭；失败时旧配置仍保留 |
 | `action.reboot` | 127 | function | w |  | — | — | 否 | 重启控制器（应答发出后约 0.5 s 复位，配置按已保存的值重新加载） |
 | `action.enter_dfu_mode` | 180 | function | w |  | — | — | 否 | 先应答、约 0.5 s 后复位并跳进 ROM DFU 引导程序（之后约 2 s 跳转，USB 会重新枚举）。与串口菜单的 'd' 同义，用于救砖/整片烧写；配置与标定是否保留取决于下载的地址范围（只写 app 区就保留） |
 | `action.enter_bootloader_mode` | 242 | function | w |  | — | — | 否 | 先应答、约 0.5 s 后复位并停在 0x08000000 的 OpenBootloader（CAN 500 kbit/s、Classic 8 字节帧、握手 ID 0x128；不会再自动跳回 App）。与串口菜单的 'b' 同义，用于 CAN OTA；只擦写 app 区（0x08008000 起）时配置/零点/标定全部保留。进不去（app 区已写坏）时让 CAN 工具循环发 SYNC 帧再上电，200 ms 窗口内握手成功同样能停在 bootloader 里 |

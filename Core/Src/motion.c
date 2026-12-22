@@ -71,13 +71,15 @@ static int prescaler(int value)
 	return value;
 }
 
-/* config.input_mode 的取值清洗：越界或不支持的模式（MIX_CHANNELS / MIRROR /
+/* 输入整形模式的取值清洗：越界或不支持的模式（MIX_CHANNELS / MIRROR /
  * TUNING）按 PASSTHROUGH 处理 —— 宁可"没整形"，也不能让关节因为一个无效参数
- * 彻底不动。 */
-static uint8_t input_mode_now(void)
+ * 彻底不动。controller->input_mode_override 优先于 config.input_mode
+ * （CANopen 的 PP/PV 需要按模式强制 TRAP_TRAJ / VEL_RAMP）。 */
+static uint8_t input_mode_now(const ControllerStruct *controller)
 {
-	int m = INPUT_MODE;
-	if ((m < 0) || (m > INPUT_MODE_MIT)) { return INPUT_MODE_PASSTHROUGH; }
+	int m = (controller->input_mode_override != INPUT_MODE_USE_CONFIG)
+	        ? (int)controller->input_mode_override : INPUT_MODE;
+	if ((m < 0) || (m > INPUT_MODE_SCURVE)) { return INPUT_MODE_PASSTHROUGH; }
 	if ((m == INPUT_MODE_MIX_CHANNELS) || (m == INPUT_MODE_MIRROR)
 	    || (m == INPUT_MODE_TUNING)) {
 		return INPUT_MODE_PASSTHROUGH;
@@ -127,6 +129,7 @@ static void motion_seed(ControllerStruct *controller, const EncoderStruct *encod
 	controller->pos_filter.seeded = 0;
 	controller->pos_trap.planned = 0;
 	controller->pos_trap.t = 0.0f;
+	controller->pos_scurve.planned = 0;
 
 	/* 切到位置环时如果已经站在限位外：冻结位置参考（零速保持原地），
 	 * 不要去追那个可能很陈旧的 p_des —— 那会立刻拉出一大段误差，表现为
@@ -361,11 +364,12 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 
 	/* 输入整形模式变了也要重新播种：TRAP_TRAJ/POS_FILTER 的状态属于上一个模式，
 	 * 带着走会从旧的设定点突然跳过去 */
-	const uint8_t in_mode = input_mode_now();
+	const uint8_t in_mode = input_mode_now(controller);
 	if (in_mode != controller->input_mode_prev) {
 		controller->pos_filter.seeded = 0;
 		controller->pos_trap.planned = 0;
 		controller->pos_trap.t = 0.0f;
+		controller->pos_scurve.planned = 0;
 		controller->input_mode_prev = in_mode;
 	}
 
@@ -429,6 +433,7 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 				    || !ml_pos_outside(p_meas, P_MIN, P_MAX)) {
 					holding = 0;
 					controller->pos_trap.planned = 0;		/* 恢复时从当前位置重新起步 */
+					controller->pos_scurve.planned = 0;
 					controller->pos_filter.seeded = 0;
 					/* 冻结期间帧间差分可能已经攒出一个很大的前馈，别带到恢复的第一拍 */
 					controller->pos_ff = 0.0f;
@@ -457,11 +462,17 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 				if (in_mode == INPUT_MODE_TRAP_TRAJ) {
 					/* 轨迹用自己的一组限值：只配了 trap_* 就完全不碰通用的 v_max /
 					 * accel_limit，可以"轨迹慢速爬 + 手动高速点动"共存。
-					 * 三项都默认 0 ⇒ 退回通用值，行为与改动前一致。 */
+					 * 三项都默认 0 ⇒ 退回通用值，行为与改动前一致。
+					 * CANopen 的 PP 通过 controller->pp_* 提供 0x6081/0x6083/0x6084，
+					 * 同样只在 >0 时覆盖。 */
+					const float trap_v = ml_limit_or(controller->pp_vel_limit,
+					                                 ml_trap_vel(TRAP_VEL_LIMIT, v_lim));
+					const float trap_a = ml_limit_or(controller->pp_accel_limit,
+					                                 ml_limit_or(TRAP_ACCEL_LIMIT, ACCEL_LIMIT));
+					const float trap_d = ml_limit_or(controller->pp_decel_limit,
+					                                 ml_limit_or(TRAP_DECEL_LIMIT, DECEL_LIMIT));
 					(void)ml_trap_step(&controller->pos_trap, dt_p, p_des,
-					                   ml_trap_vel(TRAP_VEL_LIMIT, v_lim),
-					                   ml_limit_or(TRAP_ACCEL_LIMIT, ACCEL_LIMIT),
-					                   ml_limit_or(TRAP_DECEL_LIMIT, DECEL_LIMIT),
+					                   trap_v, trap_a, trap_d,
 					                   &p_track, &v_ff);
 				} else if (in_mode == INPUT_MODE_POS_FILTER) {
 					if (!controller->pos_filter.seeded) {
@@ -469,6 +480,22 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 					}
 					ml_posf_step(&controller->pos_filter, p_des, 0.0f, INPUT_BW, dt_p,
 					             &p_track, &v_ff);
+				} else if (in_mode == INPUT_MODE_SCURVE) {
+					/* 与 TRAP_TRAJ 共用 trap_* 限值，另加 config.trap_jerk_limit；
+					 * 第一次进入/改模式时从实测位置起步。 */
+					const float sc_v = ml_limit_or(controller->pp_vel_limit,
+					                               ml_trap_vel(TRAP_VEL_LIMIT, v_lim));
+					const float sc_a = ml_limit_or(controller->pp_accel_limit,
+					                               ml_limit_or(TRAP_ACCEL_LIMIT, ACCEL_LIMIT));
+					const float sc_d = ml_limit_or(controller->pp_decel_limit,
+					                               ml_limit_or(TRAP_DECEL_LIMIT, DECEL_LIMIT));
+					const float sc_j = ml_limit_or(TRAP_JERK_LIMIT,
+					                               ML_SCURVE_JERK_DEFAULT);
+					if (!controller->pos_scurve.planned) {
+						ml_scurve_reset(&controller->pos_scurve, p_meas, 0.0f);
+					}
+					(void)ml_scurve_step(&controller->pos_scurve, dt_p, p_des,
+					                     sc_v, sc_a, sc_d, sc_j, &p_track, &v_ff);
 				}
 
 				float pos_err = p_track - p_meas;
@@ -500,8 +527,10 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 			 * 就是对称速率）；= 0（默认）时用 accel_limit / decel_limit */
 			controller->v_setpoint = (in_mode == INPUT_MODE_VEL_RAMP)
 			                         ? ml_slew2(controller->v_setpoint, controller->v_target,
-			                                    ml_limit_or(VEL_RAMP_RATE, ACCEL_LIMIT),
-			                                    ml_limit_or(VEL_RAMP_RATE, DECEL_LIMIT), dt_v)
+			                                    ml_limit_or(controller->pv_ramp_rate,
+			                                                ml_limit_or(VEL_RAMP_RATE, ACCEL_LIMIT)),
+			                                    ml_limit_or(controller->pv_ramp_rate,
+			                                                ml_limit_or(VEL_RAMP_RATE, DECEL_LIMIT)), dt_v)
 			                         : controller->v_target;
 		}
 		/* 位置软限位的**单向速度门**：越过正限位只放行回转（v<=0），负限位同理。

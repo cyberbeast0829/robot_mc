@@ -10,6 +10,7 @@
  */
 
 #include "can.h"
+#include "can_cyberbeast.h"	/* 0x7/0x8/0x9/0xA 复用 CYBERBEAST 的限幅/状态更新 */
 #include "structs.h"
 #include "user_config.h"
 #include "math_ops.h"
@@ -17,6 +18,24 @@
 #include <string.h>
 
 extern uint32_t _reboot_cookie;
+
+/* LEGACY 协议的所有多字节量都是小端（与 CYBERBEAST 的大端帧不同）。
+ * 显式按字节组装，不依赖编译器/主机字节序。 */
+static float legacy_get_f32(const uint8_t *p)
+{
+    uint32_t u = (uint32_t)p[0]
+               | ((uint32_t)p[1] << 8)
+               | ((uint32_t)p[2] << 16)
+               | ((uint32_t)p[3] << 24);
+    float v;
+    memcpy(&v, &u, sizeof(v));
+    return v;
+}
+
+static int16_t legacy_get_i16(const uint8_t *p)
+{
+    return (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
 
 static bool can_mit_is_for_me(const can_frame_t *f)
 {
@@ -108,7 +127,7 @@ static void can_mit_rx(const can_frame_t *f, bool from_bridge)
 
     case CAN_OP_SET_TFF:
         if (dlc == 4) {
-            memcpy(&f_a, &f->data[0], sizeof(float));
+            f_a = legacy_get_f32(&f->data[0]);
             if (!isnan(f_a)) {
                 controller.t_ff = fast_fmaxf(fast_fminf(f_a, TORQUE_FS), -TORQUE_FS);
                 controller.timeout = 0;
@@ -146,6 +165,66 @@ static void can_mit_rx(const can_frame_t *f, bool from_bridge)
             if (f->data[0] == CAN_CTRL_MOTOR_MODE) { update_fsm(&state, MOTOR_CMD); }
             else if (f->data[0] == CAN_CTRL_MENU_MODE) { update_fsm(&state, MENU_CMD); }
             else if (f->data[0] == CAN_CTRL_ZERO) { update_fsm(&state, ZERO_CMD); }
+            else if (f->data[0] == CAN_CTRL_REBOOT) { state.reboot_pending = 1; }
+            /* 恢复出厂：只置标志，flash 擦写由主循环在门极关闭时完成。
+             * 门极还开着就直接忽略——主机要先发 MENU_MODE 停机。 */
+            else if (f->data[0] == CAN_CTRL_RESET_CONFIG) {
+                if (!controller.gate_drive_enabled) {
+                    state.save_status = 0;
+                    state.reset_config_pending = 1;
+                }
+            }
+            else if (f->data[0] == CAN_CTRL_ERASE_CONFIG) {
+                if (!controller.gate_drive_enabled) {
+                    state.save_status = 0;
+                    state.erase_config_pending = 1;
+                }
+            }
+        }
+        break;
+
+    /* CSP / CSV / TORQUE / CURRENT：**LEGACY 全协议统一小端**，载荷与
+     * CYBERBEAST 同名帧的字节布局相同但字节序不同（CYBERBEAST 是大端）。
+     * 这里只把值解出来，限幅/状态更新复用 cb_apply_*_values()。应答仍按旧协议
+     * 惯例回 pack_telemetry_reply()（默认 pos+vel）。 */
+    case CAN_OP_POS_CONTROL:
+        if (dlc == 8u) {
+            float pos_deg = legacy_get_f32(&f->data[0]);
+            float vel_rpm = (float)legacy_get_i16(&f->data[4]);
+            float cur_a   = (float)legacy_get_i16(&f->data[6]) * 0.1f;
+            if (cb_apply_pos_values(pos_deg, vel_rpm, cur_a)) {
+                send_telemetry_reply = 1;
+            }
+        }
+        break;
+
+    case CAN_OP_VEL_CONTROL:
+        if (dlc == 8u) {
+            float vel_rpm = legacy_get_f32(&f->data[0]);
+            float cur_a   = legacy_get_f32(&f->data[4]);
+            if (cb_apply_vel_values(vel_rpm, cur_a)) {
+                send_telemetry_reply = 1;
+            }
+        }
+        break;
+
+    case CAN_OP_TORQUE_CONTROL:
+        if (dlc == 4u) {
+            f_a = legacy_get_f32(&f->data[0]);
+            if (!isnan(f_a)) {
+                cb_apply_torque_frame(f_a * (float)GR);   /* 电机端 N·m → 输出端 */
+                send_telemetry_reply = 1;
+            }
+        }
+        break;
+
+    case CAN_OP_CURRENT_CONTROL:
+        if (dlc == 4u) {
+            f_a = legacy_get_f32(&f->data[0]);
+            if (!isnan(f_a)) {
+                cb_apply_current_frame(f_a);              /* 电机端 A */
+                send_telemetry_reply = 1;
+            }
         }
         break;
 

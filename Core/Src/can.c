@@ -99,10 +99,13 @@ void MX_CAN1_Init(void)
   /* ---- 由持久化参数决定物理层 ----
    * 该函数在 config_apply_defaults()/preference_writer_load() 之后调用，
    * 否则读到的是默认值而不是客户配置。 */
-  can_prot_running = (CAN_PROT == CAN_PROT_CYBERBEAST) ? CAN_PROT_CYBERBEAST : CAN_PROT_LEGACY;
+  can_prot_running = (CAN_PROT == CAN_PROT_CYBERBEAST) ? CAN_PROT_CYBERBEAST
+                   : ((CAN_PROT == CAN_PROT_CANOPEN) ? CAN_PROT_CANOPEN : CAN_PROT_LEGACY);
   can_baud_running = (CAN_BAUD >= 50000) ? (uint32_t)CAN_BAUD : 500000u;
-  if((can_prot_running == CAN_PROT_LEGACY) && (can_baud_running > CAN_FD_BAUD_THRESHOLD)){
-          can_baud_running = CAN_FD_NOMINAL_BAUD;       // 旧协议只有 8 字节帧，不用 FD
+  /* CANopen is Classic-only (CiA 301); the legacy 8-byte protocol does not
+   * use FD either.  Only CYBERBEAST may run the data phase faster than 1 M. */
+  if((can_prot_running != CAN_PROT_CYBERBEAST) && (can_baud_running > CAN_FD_BAUD_THRESHOLD)){
+          can_baud_running = CAN_FD_NOMINAL_BAUD;
   }
 
   /* can_baud 在 FD 下是**数据域**速率：先决定物理层，再算仲裁域时序。
@@ -130,10 +133,10 @@ void MX_CAN1_Init(void)
   hcan1.Mode              = FDCAN_MODE_NORMAL;
   hcan1.Prescaler         = prescaler;
   hcan1.SyncJumpWidth     = 2;
-  /* 旧协议保持原有 87.5% 采样点（34/5），不改变已在跑的客户总线；
+  /* 旧协议与 CANopen 都保持 87.5% 采样点（CiA 301 推荐），不改变已在跑的客户总线；
    * CYBERBEAST 用 Vector/CiA 推荐的 80%（31/8，与 ODrive 参考实现一致）。 */
-  hcan1.TimeSeg1          = (can_prot_running == CAN_PROT_LEGACY) ? 34u : 31u;
-  hcan1.TimeSeg2          = (can_prot_running == CAN_PROT_LEGACY) ? 5u : 8u;
+  hcan1.TimeSeg1          = (can_prot_running == CAN_PROT_CYBERBEAST) ? 31u : 34u;
+  hcan1.TimeSeg2          = (can_prot_running == CAN_PROT_CYBERBEAST) ? 8u : 5u;
   hcan1.DataPrescaler     = data_prescaler;
   hcan1.DataSyncJumpWidth = data_sjw;
   hcan1.DataTimeSeg1      = data_tseg1;
@@ -146,7 +149,7 @@ void MX_CAN1_Init(void)
    * SLCAN 模式需要标准 + 扩展各一个“全接受”元素，否则标准远程帧会被
    * GFC.RRFS=0（只接受匹配滤波器的远程帧）挡掉。 */
   bool slcan_mode = (usb_proto_active() == USB_PROTO_SLCAN);
-  hcan1.StdFilterSize     = slcan_mode ? 1 : ((can_prot_running == CAN_PROT_LEGACY) ? 1 : 0);
+  hcan1.StdFilterSize     = slcan_mode ? 1 : ((can_prot_running == CAN_PROT_CYBERBEAST) ? 0 : 1);
   hcan1.ExtFilterSize     = slcan_mode ? 1 : ((can_prot_running == CAN_PROT_CYBERBEAST) ? 1 : 0);
   hcan1.RxFifo0Size       = 8;
   hcan1.RxFifo0DataSize   = can_fd_running ? FDCAN_DATA_BYTES_64 : FDCAN_DATA_BYTES_8;
@@ -198,6 +201,115 @@ void MX_CAN1_Init(void)
 
 /* USER CODE BEGIN 1 */
 
+/* M_CAN 的 bus-off 恢复：硬件在 bus-off 时置 CCCR.INIT 并等待软件退出。
+ * 序列 = 确保 INIT=1 -> 清 INIT（TEC/REC 归零、重新参与仲裁）。
+ * 只写 CCCR，不碰消息 RAM（FDCAN_Stop() 会重写滤波/缓冲区，不能在中断里用）。
+ * 10 ms 节流：总线真的坏掉时不要每 25 us 重启一次。 */
+uint8_t  can_diag_tec;
+uint8_t  can_diag_rec;
+uint8_t  can_diag_lec;
+uint32_t can_diag_ep_events;
+uint32_t can_diag_tx_aborted;
+
+/* 置 INIT 再清掉：TEC/REC 归零、挂起的发送请求丢弃、RX FIFO 保留。 */
+static void can_restart_controller(void){
+	FDCAN2->CCCR |= FDCAN_CCCR_INIT;
+	/* 等硬件确认 INIT 最多 32 拍（2 个 CAN 时钟量级）；**不要**写成上千次的
+	 * 忙等——这一句在 25 us 中断里，长等待会直接吃掉一整拍（台架实测
+	 * total_max 6931 > 6000，丢拍）。没确认到就放弃，10 ms 后再试。 */
+	for(uint32_t i = 0; i < 32u; i++){
+		if((FDCAN2->CCCR & FDCAN_CCCR_INIT) != 0u){
+			FDCAN2->CCCR &= ~FDCAN_CCCR_INIT;
+			break;
+		}
+	}
+}
+
+void can_busoff_service(void){
+	static uint16_t bo_wait = 0;		// bus-off 的 10 ms 节流
+	static uint16_t sample_gate = 0;	// 诊断/错误被动路径的 10 ms 节流
+	static uint16_t abort_cool = 0;		// 取消之后的 10 ms 冷却，给栈重发机会
+	static uint16_t no_tx_ticks = 0;	// 连续"队列非空却一帧没发出去"的 10 ms 节拍数
+	static uint8_t  tec_prev = 0u;
+	static uint8_t  ep_active = 0u;		// 用于只记一次"进入错误被动"
+
+	/* bus-off 保持原来的语义：进入的那一拍立即处理，之后 10 ms 一次。 */
+	if((FDCAN2->PSR & FDCAN_PSR_BO) != 0u){
+		if(bo_wait != 0u){
+			bo_wait--;
+			return;
+		}
+		bo_wait = 400u;					// 400 * 25 us = 10 ms
+		can_restart_controller();
+		no_tx_ticks = 0;
+		return;
+	}
+	bo_wait = 0;
+
+	if(sample_gate != 0u){
+		sample_gate--;
+		return;
+	}
+	sample_gate = 400u;
+
+	can_diag_tec = (uint8_t)(FDCAN2->ECR & FDCAN_ECR_TEC);
+	can_diag_rec = (uint8_t)((FDCAN2->ECR & FDCAN_ECR_REC) >> 8);
+	can_diag_lec = (uint8_t)(FDCAN2->PSR & FDCAN_PSR_LEC);
+
+	/* 自动重发（CCCR.DAR=0，必须开）在没有对端应答时会把同一帧永远重发，8 个 TX
+	 * 槽占满后 FDCAN_AddMsgToTxFifoQ() 恒返回 ERROR ⇒ 应答/TPDO/心跳全都进不了
+	 * 硬件队列，主机看就是"节点死掉"，只有复位能恢复（台架实测：TEC=128、
+	 * TXBRP=0xFF、TXBTO=0、EMCY 0x8120）。
+	 *
+	 * ⚠ 判据是"连续 2 s 一帧都没成功发出去、且队列里还有请求"，不是"TEC>127"。
+	 * 错误被动的节点只要对端还在应答，帧照样发得出去，TEC 每成功一帧减 1、自己
+	 * 就回落了；无条件取消会把栈排进来的每一帧（含 SDO 应答）都掐掉，节点变成
+	 * 永久哑巴、TEC 也永远降不下来（台架实测：ep_events/tx_aborted 每秒各涨十几，
+	 * TEC 卡在 135，SDO 完全不应答）。也不能用 TXBTO 判进展——它是"每缓冲一位"的
+	 * 完成标志，缓冲被重新占用时又清零，稳态下经常读回 0，会误取消。
+	 *
+	 * ⚠ 只置/清 CCCR.INIT 没有用（台架实测：TEC 与 TXBRP 一直不变）——INIT 只中止
+	 * 当前帧，挂起的请求留在 TXBRP 里继续等，队列依旧满；必须写 TXBCR。FIFO 模式
+	 * 下 TXBCR 每次只取消队首那个元素，所以 10 ms 后若仍卡住会再取消一次。 */
+	if(can_diag_tec < tec_prev){
+		no_tx_ticks = 0;				// 有帧发成功了
+	}else if(FDCAN2->TXBRP != 0u){
+		if(no_tx_ticks < 0xFFFFu){
+			no_tx_ticks++;
+		}
+	}else{
+		no_tx_ticks = 0;				// 队列空着，不算卡住
+	}
+	tec_prev = can_diag_tec;
+
+	if(can_diag_tec > 127u){
+		if(!ep_active){
+			ep_active = 1u;
+			can_diag_ep_events++;
+		}
+		if(abort_cool != 0u){
+			abort_cool--;
+		}else if(no_tx_ticks >= CAN_TX_STUCK_TICKS){
+			uint32_t pending = FDCAN2->TXBRP & 0xFFu;
+			FDCAN2->TXBCR = pending;		// 请求取消
+			FDCAN2->TXBCF = pending;		// 清"已取消"完成标志
+			uint32_t n = 0u, m = pending;
+			while(m != 0u){
+				m &= m - 1u;
+				n++;
+			}
+			can_diag_tx_aborted += n;
+			no_tx_ticks = 0u;
+			abort_cool = 100u;				// 1 s 内不再取消，让栈重发
+		}
+	}else{
+		ep_active = 0u;
+		abort_cool = 0u;
+	}
+}
+
+/* USER CODE END 1 */
+
 /* 安装当前协议的验收滤波器。
  * 旧协议：标准 (mask) 滤波器，M_CAN 语义 (RxID & FilterID2) == (FilterID1 & FilterID2)。
  * 11 位 ID 是 (opcode<<7)|node_id，只掩低 7 位就等于“接受本节点所有 opcode”。
@@ -229,6 +341,15 @@ void can_rx_init(void)
 		filter.IdType    = FDCAN_STANDARD_ID;
 		filter.FilterID1 = CAN_ID & 0x7F;       // this node's ID, in the 11-bit standard ID field
 		filter.FilterID2 = 0x7F;                // match the 7 node ID bits; opcode bits are "don't care"
+		FDCAN_ConfigFilter(FDCAN2, &filter);
+	}
+	else if(can_prot_running == CAN_PROT_CANOPEN){
+		/* CANopen: 硬件接受全部标准帧，COB-ID 判定在 CO_driver_n32.c 里用
+		 * CO_CANrx_t 的 ident/mask 做（useCANrxFilters = 0）。这样预操作阶段
+		 * 改 PDO 的 COB-ID 不需要重编程消息 RAM。 */
+		filter.IdType    = FDCAN_STANDARD_ID;
+		filter.FilterID1 = 0;
+		filter.FilterID2 = 0;
 		FDCAN_ConfigFilter(FDCAN2, &filter);
 	}
 	else{
@@ -472,8 +593,17 @@ void pack_telemetry_reply(CANTxMessage *msg, uint8_t var_a, uint8_t var_b){
 /// Returns 0 (and leaves the outputs unusable) if either is NaN,
 /// so garbage frames can't inject NaN into the control loop
 int can_unpack_two_floats(const can_frame_t *f, float *a, float *b){
-    memcpy(a, &f->data[0], sizeof(float));
-    memcpy(b, &f->data[4], sizeof(float));
+    /* LEGACY 所有多字节量统一小端；按字节组装，避免依赖主机字节序 */
+    uint32_t ua = (uint32_t)f->data[0]
+                | ((uint32_t)f->data[1] << 8)
+                | ((uint32_t)f->data[2] << 16)
+                | ((uint32_t)f->data[3] << 24);
+    uint32_t ub = (uint32_t)f->data[4]
+                | ((uint32_t)f->data[5] << 8)
+                | ((uint32_t)f->data[6] << 16)
+                | ((uint32_t)f->data[7] << 24);
+    memcpy(a, &ua, sizeof(float));
+    memcpy(b, &ub, sizeof(float));
     return !(isnan(*a) || isnan(*b));
     }
 

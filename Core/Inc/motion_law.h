@@ -29,6 +29,14 @@
 #define ML_INT_DECAY        0.99f   /* 输出饱和时速度积分器的衰减因子（ODrive 同款） */
 #define ML_POS_FAULT_TIME   0.1f    /* 位置跟随误差故障去抖时间（秒） */
 
+/* S 曲线规划器只在改目标时执行，单独成函数（不再内联进 40 kHz 中断的
+ * motion_control）：否则它的寄存器/代码体积会拖慢每一拍，即使没在规划。 */
+#if defined(__GNUC__) || defined(__clang__)
+#define ML_PLAN_FN static __attribute__((noinline, unused))
+#else
+#define ML_PLAN_FN static inline
+#endif
+
 /* 速度环/位置环的缺省 PLL 带宽。config.pll_bandwidth 为 0/非法时用它，
  * 与 params.json 的默认值保持一致。
  *
@@ -50,6 +58,42 @@ static inline float ml_clampf(float x, float lo, float hi)
 	if (x < lo) { return lo; }
 	if (x > hi) { return hi; }
 	return x;
+}
+
+/* 快速 x^(2/3)（x > 0）：位操作取指数/尾数 + log2 三次展开 + 2^f 五项泰勒。
+ * 用于自适应测速窗口（不用 powf：libm 在 40 kHz 中断里太贵）和 S 曲线
+ * 三角加速度段的峰值速度初值。返回相对误差约 1e-4。 */
+static inline float ml_pow_two_thirds(float x)
+{
+	if (!(x > 1.0e-30f)) { return 0.0f; }
+
+	uint32_t u;
+	memcpy(&u, &x, 4);
+	int e = (int)((u >> 23) & 0xFFu) - 127;
+	u = (u & 0x007FFFFFu) | 0x3F800000u;		/* 尾数还原到 [1,2) */
+	float mant;
+	memcpy(&mant, &u, 4);
+	if (mant > 1.4142136f) { mant *= 0.5f; e += 1; }	/* 收窄到 [0.707, 1.414) */
+
+	/* log2(m) = 2/ln2 * (t + t^3/3 + ...)，t = (m-1)/(m+1)，|t| <= 0.172：
+	 * 取到 t^3 的误差 <1e-4。一次除法远小于 powf 的几百个周期。 */
+	float t = (mant - 1.0f) / (mant + 1.0f);
+	float t2 = t * t;
+	float y = ((float)e + 2.8853901f * t * (1.0f + t2 * (1.0f / 3.0f))) * 0.66666667f;
+
+	int n = (int)y;
+	if (y < (float)n) { n--; }		/* floor：y < 0 时 C 的截断方向相反 */
+	float f = y - (float)n;
+	/* 2^f 的五阶泰勒（f 在 [0,1)，误差 <2e-4） */
+	float p2 = 1.0f + f * (0.6931472f + f * (0.2402265f + f * (0.0555041f
+	          + f * (0.0096181f + f * 0.0013334f))));
+	int ex = n + 127;
+	if (ex < 1) { ex = 1; }
+	if (ex > 254) { ex = 254; }
+	uint32_t su = (uint32_t)ex << 23;
+	float scale;
+	memcpy(&scale, &su, 4);
+	return p2 * scale;
 }
 
 /* 速度设定值的斜率限制。accel <= 0 或目标非有限值时直接跟随 —— 后者保证一个
@@ -377,6 +421,364 @@ static inline int ml_trap_step(ml_trap_t *tr, float dt, float goal,
 	return 1;
 }
 
+/* ---- S 曲线（加加速度受限）位置规划 ---------------------------------------
+ *
+ * 与 TRAP_TRAJ 相同语义：在位置环频率上从当前 (位置, 速度) 规划到目标，位置和
+ * 速度一起给位置环做前馈。区别是速度的变化经过受限的加加速度 jerk，速度曲线没有
+ * 折角、加速度不再跳变：
+ *
+ *   静止起步：加速段（jerk +J / 0 / -J）→ 可选匀速 → 减速段（jerk -J / 0 / +J）
+ *   起步已有速度且同向：先加速/减速到峰值速度，再巡航/制动；剩余距离不够制动
+ *   （或速度方向与目标相反）时先按减速度限值停到 v=0，再从停点重新规划。
+ *
+ * 目标没变时状态续接上一拍的输出（不会跳）；中途改目标时如果当前加速度非零，
+ * 先插一段把加速度按 J 平滑降回 0 的段，所以加速度在改目标处也连续。
+ * 所有量都是输出轴单位（rad / rad/s / rad/s² / rad/s³）；限值沿用梯形轨迹的
+ * vel/accel/decel（调用方给），jerk 是新增限值。
+ */
+#define ML_SCURVE_MAX_SEG       16
+#define ML_SCURVE_JERK_DEFAULT  1000.0f
+#define ML_SCURVE_EPS           1.0e-6f
+
+typedef struct{
+	float t, j;				// 本段时长、加加速度
+} ml_sseg_t;
+
+typedef struct{
+	float x, v, a;			// 当前规划状态：位置 / 速度 / 加速度
+	float goal;				// 当前轨迹的目标
+	uint8_t planned;		// 0 = 还没规划，下一拍从 x/v 规划
+	uint8_t nseg, seg;		// 段数 / 当前段
+	/* 当前段的起点状态与段内已过时间。每拍从段起点解析求值（坐标不累加），
+	 * 长匀速段在绝对位置很大时也不会因 float32 逐拍累加产生系统性漂移；
+	 * 段内时间用 double 累计，避免长段里重复加 dt 丢精度。 */
+	float seg_x0, seg_v0, seg_a0;
+	double seg_t;
+	ml_sseg_t s[ML_SCURVE_MAX_SEG];
+} ml_scurve_t;
+
+static inline void ml_scurve_reset(ml_scurve_t *sc, float x, float v)
+{
+	sc->x = x;
+	sc->v = v;
+	sc->a = 0.0f;
+	sc->planned = 0;
+	sc->nseg = 0;
+	sc->seg = 0;
+	sc->seg_x0 = x;
+	sc->seg_v0 = v;
+	sc->seg_a0 = 0.0f;
+	sc->seg_t = 0.0;
+}
+
+static inline void ml_sc_add_seg(ml_scurve_t *sc, float j, float t)
+{
+	if (!(t > 0.0f)) { return; }
+	if ((sc->nseg > 0) && (sc->s[sc->nseg - 1].j == j)) {
+		sc->s[sc->nseg - 1].t += t;
+		return;
+	}
+	if (sc->nseg >= ML_SCURVE_MAX_SEG) { return; }
+	sc->s[sc->nseg].j = j;
+	sc->s[sc->nseg].t = t;
+	sc->nseg++;
+}
+
+/* 速度从 va 变到 vb（vb > va >= 0）所需时间：三角加速度（没到限值）或梯形
+ * 加速度（先到限值、保持、再沿 jerk 回到 0）。 */
+static inline float ml_sc_trans_dt(float va, float vb, float lim, float jerk)
+{
+	float dv = vb - va;
+	if (!(dv > 0.0f)) { return 0.0f; }
+	if (dv <= (lim * lim) / jerk) {
+		return 2.0f * sqrtf(dv / jerk);
+	}
+	return dv / lim + lim / jerk;
+}
+
+/* 该速度变化期间走过的距离（加速度曲线对称 ⇒ 平均速度 = (va+vb)/2）。 */
+static inline float ml_sc_trans_dist(float va, float vb, float lim, float jerk)
+{
+	if (!(vb > va)) { return 0.0f; }
+	return 0.5f * (va + vb) * ml_sc_trans_dt(va, vb, lim, jerk);
+}
+
+/* 同时给出距离和对峰值速度的导数（牛顿迭代用）。 */
+ML_PLAN_FN void ml_sc_trans_dist_d(float va, float vb, float lim, float jerk,
+                                   float *dist, float *slope)
+{
+	float dv = vb - va;
+	if (!(dv > 0.0f)) {
+		*dist = 0.0f;
+		*slope = 0.0f;
+		return;
+	}
+	if (dv <= (lim * lim) / jerk) {
+		float s = sqrtf(dv / jerk);
+		*dist = (va + vb) * s;
+		*slope = s * (2.0f * va + 3.0f * dv) / (2.0f * dv);
+	} else {
+		float t = dv / lim + lim / jerk;
+		*dist = 0.5f * (va + vb) * t;
+		*slope = vb / lim + lim / (2.0f * jerk);
+	}
+}
+
+/* 追加一段"速度幅值从 va 升到 vb"的加速度曲线；dir = ±1 是运动方向，
+ * 加速度方向为 dir（减速时把 va/vb 反过来并传 -dir）。 */
+ML_PLAN_FN void ml_sc_emit_trans(ml_scurve_t *sc, float va, float vb,
+                                 float lim, float jerk, float dir)
+{
+	if (!(vb > va)) { return; }
+	float dv = vb - va;
+	float ap, tr, th;
+	if (dv <= (lim * lim) / jerk) {
+		ap = sqrtf(jerk * dv);
+		tr = ap / jerk;
+		th = 0.0f;
+	} else {
+		ap = lim;
+		tr = lim / jerk;
+		th = dv / lim - tr;
+	}
+	if (!(ap > 0.0f)) { return; }
+	ml_sc_add_seg(sc, dir * jerk, tr);
+	ml_sc_add_seg(sc, 0.0f, th);
+	ml_sc_add_seg(sc, -dir * jerk, tr);
+}
+
+/* 从速度 v 按减速度限值停在 v=0，追加分段并返回滑行的有符号距离。 */
+ML_PLAN_FN float ml_sc_emit_stop(ml_scurve_t *sc, float v, float dmax, float jerk)
+{
+	float av = fabsf(v);
+	if (!(av > ML_SCURVE_EPS)) { return 0.0f; }
+	float dir = ml_sign_hard(v);
+	float t = ml_sc_trans_dt(0.0f, av, dmax, jerk);
+	ml_sc_emit_trans(sc, 0.0f, av, dmax, jerk, -dir);
+	return dir * 0.5f * av * t;
+}
+
+/* 求峰值速度 vp ∈ [v0, vmax] 使
+ *   dist(v0→vp, amax) + dist(0→vp, dmax) = D
+ * 调用方保证 f(v0) <= D < f(vmax)。牛顿迭代 + 区间保护。 */
+ML_PLAN_FN float ml_sc_solve_peak(float D, float v0, float vmax,
+                                  float amax, float dmax, float jerk)
+{
+	float lo = v0;
+	float hi = vmax;
+	/* 初值优先用忽略 jerk 的梯形解（上界）；静止起步再用三角加速度的解析解
+	 * 取更紧的上界（两者都 >= 真实 vp，牛顿从上方下降收敛快）。 */
+	float a2 = (2.0f * amax * dmax) / (amax + dmax);
+	float v = sqrtf((D + (v0 * v0) / (2.0f * amax)) * a2);
+	if (v0 == 0.0f) {
+		/* 静止起步：三角加速度段的解析解 v=(D*sqrt(J)/2)^(2/3) 是真实根
+		 * 的上界（到限值后梯形段距离更大），比忽略 jerk 的梯形解近得多。 */
+		float vtri = ml_pow_two_thirds(D * sqrtf(jerk) * 0.5f);
+		if ((vtri > 0.0f) && (vtri < v)) { v = vtri; }
+	}
+	v = ml_clampf(v, v0, vmax);
+	for (int i = 0; i < 16; i++) {
+		float da, sa, dd, sd;
+		ml_sc_trans_dist_d(v0, v, amax, jerk, &da, &sa);
+		ml_sc_trans_dist_d(0.0f, v, dmax, jerk, &dd, &sd);
+		float f = da + dd;
+		float sl = sa + sd;
+		if (fabsf(f - D) <= (1.0e-5f * (1.0f + D))) { break; }
+		if (f < D) { lo = v; } else { hi = v; }
+		if ((hi - lo) <= (1.0e-6f * (1.0f + v))) {
+			v = 0.5f * (lo + hi);
+			break;
+		}
+		float vn = (sl > 0.0f) ? (v + (D - f) / sl) : v;
+		if ((vn > lo) && (vn < hi)) {
+			v = vn;
+		} else {
+			v = 0.5f * (lo + hi);
+		}
+	}
+	return v;
+}
+
+/* 从静止（v=0）规划一段点到点 S 曲线，追加到 sc。 */
+ML_PLAN_FN void ml_sc_plan_rest(ml_scurve_t *sc, float x0, float goal,
+                                float vmax, float amax, float dmax, float jerk)
+{
+	float dx = goal - x0;
+	float D = fabsf(dx);
+	if (!(D > ML_SCURVE_EPS)) { return; }
+	float dir = ml_sign_hard(dx);
+	float fmax = ml_sc_trans_dist(0.0f, vmax, amax, jerk)
+	           + ml_sc_trans_dist(0.0f, vmax, dmax, jerk);
+	float vp, cruise = 0.0f;
+	if (fmax <= D) {
+		vp = vmax;
+		cruise = D - fmax;
+	} else {
+		vp = ml_sc_solve_peak(D, 0.0f, vmax, amax, dmax, jerk);
+	}
+	if (!(vp > ML_SCURVE_EPS)) { return; }
+	ml_sc_emit_trans(sc, 0.0f, vp, amax, jerk, dir);
+	if (cruise > 0.0f) { ml_sc_add_seg(sc, 0.0f, cruise / vp); }
+	ml_sc_emit_trans(sc, 0.0f, vp, dmax, jerk, -dir);
+}
+
+/* 生成一条新轨迹。输入是 sc 的当前状态（改目标时从当前位置/速度续接）。 */
+ML_PLAN_FN void ml_scurve_plan(ml_scurve_t *sc, float goal, float vmax,
+                               float amax, float dmax, float jerk)
+{
+	float x = sc->x;
+	float v = sc->v;
+	sc->nseg = 0;
+	sc->seg = 0;
+	sc->seg_x0 = sc->x;
+	sc->seg_v0 = sc->v;
+	sc->seg_a0 = sc->a;
+	sc->seg_t = 0.0;
+	sc->goal = goal;
+	sc->planned = 1;
+
+	if (!(goal == goal) || !(vmax > 0.0f) || !(amax > 0.0f)
+	    || !(dmax > 0.0f) || !(jerk > 0.0f)) {
+		return;		/* 参数非法：退化成直接跟随目标 */
+	}
+
+	/* 改目标时把当前加速度按 J 平滑降到 0，再规划后面的段 */
+	if ((sc->a == sc->a) && (sc->a != 0.0f)) {
+		float j = -ml_sign_hard(sc->a) * jerk;
+		float t = fabsf(sc->a) / jerk;
+		ml_sc_add_seg(sc, j, t);
+		x = x + v * t + 0.5f * sc->a * t * t + (1.0f / 6.0f) * j * t * t * t;
+		v = v + sc->a * t + 0.5f * j * t * t;
+	}
+
+	float dx = goal - x;
+	if (!(fabsf(v) > ML_SCURVE_EPS)) {
+		ml_sc_plan_rest(sc, x, goal, vmax, amax, dmax, jerk);
+		return;
+	}
+	if (!(fabsf(dx) > ML_SCURVE_EPS)) {
+		float xs = x + ml_sc_emit_stop(sc, v, dmax, jerk);
+		ml_sc_plan_rest(sc, xs, goal, vmax, amax, dmax, jerk);
+		return;
+	}
+	float dir = ml_sign_hard(dx);
+	float D = fabsf(dx);
+	float v_along = dir * v;
+	if (!(v_along > 0.0f)) {
+		/* 速度方向与目标相反：先停，再从停点规划 */
+		float xs = x + ml_sc_emit_stop(sc, v, dmax, jerk);
+		ml_sc_plan_rest(sc, xs, goal, vmax, amax, dmax, jerk);
+		return;
+	}
+	float stop_dist = ml_sc_trans_dist(0.0f, v_along, dmax, jerk);
+	if (!(D >= stop_dist)) {
+		/* 制动距离超过剩余距离：先按限值停下（可能越过目标），再回来 */
+		float xs = x + ml_sc_emit_stop(sc, v, dmax, jerk);
+		ml_sc_plan_rest(sc, xs, goal, vmax, amax, dmax, jerk);
+		return;
+	}
+
+	if (vmax <= v_along) {
+		/* 当前速度已经不低于限速（运行期把 v_max 改小等）：距离够就先按
+		 * 减速度限值降到 vmax，否则只能保持当前速度巡航后制动。 */
+		float d_slow = ml_sc_trans_dist(vmax, v_along, dmax, jerk);
+		float stop_max = ml_sc_trans_dist(0.0f, vmax, dmax, jerk);
+		if ((D >= d_slow + stop_max) && (vmax > ML_SCURVE_EPS)) {
+			ml_sc_emit_trans(sc, vmax, v_along, dmax, jerk, -dir);
+			float cruise = D - d_slow - stop_max;
+			if (cruise > 0.0f) { ml_sc_add_seg(sc, 0.0f, cruise / vmax); }
+			ml_sc_emit_trans(sc, 0.0f, vmax, dmax, jerk, -dir);
+		} else {
+			float cruise = D - stop_dist;
+			if (cruise > 0.0f) { ml_sc_add_seg(sc, 0.0f, cruise / v_along); }
+			ml_sc_emit_trans(sc, 0.0f, v_along, dmax, jerk, -dir);
+		}
+		return;
+	}
+
+	/* v_along < vmax：加速到峰值速度 vp（可能带匀速），再制动 */
+	float fmax = ml_sc_trans_dist(v_along, vmax, amax, jerk)
+	           + ml_sc_trans_dist(0.0f, vmax, dmax, jerk);
+	float vp, cruise = 0.0f;
+	if (fmax <= D) {
+		vp = vmax;
+		cruise = D - fmax;
+	} else {
+		vp = ml_sc_solve_peak(D, v_along, vmax, amax, dmax, jerk);
+	}
+	if (!(vp > ML_SCURVE_EPS)) { return; }
+	ml_sc_emit_trans(sc, v_along, vp, amax, jerk, dir);
+	if (cruise > 0.0f) { ml_sc_add_seg(sc, 0.0f, cruise / vp); }
+	ml_sc_emit_trans(sc, 0.0f, vp, dmax, jerk, -dir);
+}
+
+/* 推进一拍（位置环频率调用）。返回 1 = 还在走，0 = 已到终点。
+ * 目标变了 / 第一次调用时从 sc->x/sc->v 重新规划（不会从 0 跳过去）。 */
+static inline int ml_scurve_step(ml_scurve_t *sc, float dt, float goal,
+                                 float vmax, float amax, float dmax, float jerk,
+                                 float *pos, float *vel)
+{
+	if (!(goal == goal)) {		/* NaN 目标：保持当前输出 */
+		if (pos) { *pos = sc->x; }
+		if (vel) { *vel = sc->v; }
+		return 0;
+	}
+	if (!sc->planned || !(goal == sc->goal)) {
+		ml_scurve_plan(sc, goal, vmax, amax, dmax, jerk);
+	}
+
+	float rem = (dt > 0.0f) ? dt : 0.0f;
+	while ((rem > 0.0f) && (sc->seg < sc->nseg)) {
+		float duration = sc->s[sc->seg].t;
+		float left = duration - (float)sc->seg_t;
+		if (!(left > 0.0f)) {
+			/* 段已结束：解析求值到段末再切段 */
+			float ts = duration;
+			float j = sc->s[sc->seg].j;
+			sc->x = sc->seg_x0 + sc->seg_v0 * ts
+			      + 0.5f * sc->seg_a0 * ts * ts
+			      + (1.0f / 6.0f) * j * ts * ts * ts;
+			sc->v = sc->seg_v0 + sc->seg_a0 * ts + 0.5f * j * ts * ts;
+			sc->a = sc->seg_a0 + j * ts;
+			sc->seg_x0 = sc->x;
+			sc->seg_v0 = sc->v;
+			sc->seg_a0 = sc->a;
+			sc->seg_t = 0.0;
+			sc->seg++;
+			continue;
+		}
+		float t = (left < rem) ? left : rem;
+		sc->seg_t += (double)t;
+		float ts = (float)sc->seg_t;
+		if (t >= left) {
+			/* 走完整段时按精确段长求末态，别让累计时间误差带进下一段 */
+			ts = duration;
+		}
+		float j = sc->s[sc->seg].j;
+		sc->x = sc->seg_x0 + sc->seg_v0 * ts
+		      + 0.5f * sc->seg_a0 * ts * ts
+		      + (1.0f / 6.0f) * j * ts * ts * ts;
+		sc->v = sc->seg_v0 + sc->seg_a0 * ts + 0.5f * j * ts * ts;
+		sc->a = sc->seg_a0 + j * ts;
+		rem -= t;
+		if (t >= left) {
+			sc->seg_x0 = sc->x;
+			sc->seg_v0 = sc->v;
+			sc->seg_a0 = sc->a;
+			sc->seg_t = 0.0;
+			sc->seg++;
+		}
+	}
+	if (sc->seg >= sc->nseg) {
+		sc->x = sc->goal;
+		sc->v = 0.0f;
+		sc->a = 0.0f;
+	}
+	if (pos) { *pos = sc->x; }
+	if (vel) { *vel = sc->v; }
+	return (sc->seg < sc->nseg) ? 1 : 0;
+}
+
 /* 把滤波状态对齐到 (pos, vel)：进入 POS_FILTER 时从实测位置起步 */
 static inline void ml_posf_reset(ml_posf_t *f, float pos, float vel)
 {
@@ -559,37 +961,7 @@ static inline int ml_tune_gains(float j, float kt, float gr, float omega_c, floa
  *   - 低速：m 大（10~100 ms），把噪声按 1/m^1.5 压到目标值，代价是滞后增大
  *     —— 但低速时机械时间常数本来就大，外环按 ml_lag_gain_scale() 降带宽即可。
  * 静止时如果计数完全不动，斜率**精确为 0**（不像 PLL 会一直抖）。
- *
- * ml_ls_window：给定速度与块噪声，选满足相对噪声目标的最短窗口（块数）。
- * speed 单位 counts/s，dt_blk 单位 s。 */
-static inline float ml_pow_two_thirds(float x)
-{
-	if (!(x > 1.0f)) { return 1.0f; }
-
-	uint32_t u;
-	memcpy(&u, &x, 4);
-	int e = (int)((u >> 23) & 0xFFu) - 127;
-	u = (u & 0x007FFFFFu) | 0x3F800000u;		/* 尾数还原到 [1,2) */
-	float mant;
-	memcpy(&mant, &u, 4);
-	if (mant > 1.4142136f) { mant *= 0.5f; e += 1; }	/* 收窄到 [0.707, 1.414) */
-
-	/* log2(m) = 2/ln2 * (t + t^3/3 + ...)，t = (m-1)/(m+1)，|t| <= 0.172：
-	 * 取到 t^3 的误差 <1e-4。一次除法远小于 powf 的几百个周期。 */
-	float t = (mant - 1.0f) / (mant + 1.0f);
-	float t2 = t * t;
-	float y = ((float)e + 2.8853901f * t * (1.0f + t2 * (1.0f / 3.0f))) * 0.66666667f;
-
-	int n = (int)y;
-	float f = y - (float)n;
-	/* 2^f 的五阶泰勒（f 在 [0,1)，误差 <2e-4） */
-	float p2 = 1.0f + f * (0.6931472f + f * (0.2402265f + f * (0.0555041f
-	          + f * (0.0096181f + f * 0.0013334f))));
-	uint32_t su = (uint32_t)(n + 127) << 23;
-	float scale;
-	memcpy(&scale, &su, 4);
-	return p2 * scale;
-}
+ */
 
 /* ml_ls_window：给定速度与块噪声，选满足相对噪声目标的最短窗口（块数）。
  * speed 单位 counts/s，dt_blk 单位 s。

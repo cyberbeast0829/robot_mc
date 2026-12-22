@@ -1,0 +1,10 @@
+run,condition,case,instruction_markers_present,read_files,opened_docs,main_checkout_reads,outside_reads
+r01,A,case-03,A,39,AGENTS.md;docs/DEV.md;docs/USER.md;tools/lerobot_robot_cyberbeast/README.md,0,0
+r02,A,case-09,A,36,docs/DEV.md;docs/USER.md;docs/parameters.md;tools/lerobot_robot_cyberbeast/README.md;tools/rmc/README.md;tools/rmc/web/README.md,1,0
+r03,A,case-07,A,31,docs/DEV.md;docs/USER.md;tools/lerobot_robot_cyberbeast/README.md;tools/rmc/README.md,0,0
+r04,B,case-06,B,33,AGENTS.md;docs/DEV.md;docs/USER.md;docs/parameters.md,1,0
+r05,B,case-05,B,35,AGENTS.md;docs/DEV.md;docs/USER.md;tools/lerobot_robot_cyberbeast/README.md;tools/rmc/README.md,0,0
+r06,B,case-01,B,36,README.md;docs/DEV.md;docs/USER.md;docs/parameters.md;tools/lerobot_robot_cyberbeast/README.md;tools/rmc/README.md;tools/rmc/web/README.md,7,0
+r07,C,case-04,C,33,README.md;docs/DEV.md;docs/README.md;docs/USER.md;docs/parameters.md;tools/lerobot_robot_cyberbeast/README.md;tools/rmc/README.md;tools/rmc/web/README.md,6,0
+r08,C,case-02,C,33,AGENTS.md;README.md;docs/DEV.md;docs/USER.md;docs/parameters.md;tools/lerobot_robot_cyberbeast/README.md;tools/rmc/README.md;tools/rmc/web/README.md,7,0
+r09,C,case-08,C,35,AGENTS.md;README.md;docs/DEV.md;docs/USER.md;docs/parameters.md;tools/lerobot_robot_cyberbeast/README.md;tools/rmc/README.md;tools/rmc/web/README.md,7,0

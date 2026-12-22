@@ -1,5 +1,90 @@
 # 变更记录
 
+## 0.5.2
+
+- **修复 N32 bootloader 重复 SYNC 兼容性**：N32 OpenBootloader 在协议已经检测
+  并进入命令模式后，再收到 SYNC（ID `0x128` + `0x7F`）会当作未知命令回 NACK；
+  `rmc` 现在把这种 NACK 视为“bootloader 已在命令模式”，不再报
+  `SYNC 没有拿到 ACK（0x1F）`。修复 App 连不上、`--no-enter` 或
+  `rmc recover` 走外层的等待 SYNC 后再进入 `upgrade()` 时的 N32 失败。
+- 新增回归测试：连续两次 SYNC 时第二次返回 NACK 仍能继续升级；CLI 的 flash/
+  recover/erase-config 回退路径和 shell 路径改用模拟 N32 行为的 fake bootloader。
+
+## 0.5.1
+
+- **恢复出厂不依赖 App**：`rmc erase-config --yes --bootloader`（等价 `--no-enter`）
+  通过 OpenBootloader 只擦两页配置（`0x0807C000`/`0x0807E000`）并整页回读确认，
+  然后跳回 App；App 连不上（起不来/停在 bootloader）时 `rmc factory-reset --yes`
+  也会自动改按 bootloader 继续，配合 `rmc recover --wait 60` 可在没有任何
+  endpoint 通道时恢复出厂。
+  - `--wait` 在 bootloader 路径是 SYNC 握手秒数（App 路径仍是重启等待，默认 3 s）；
+    `--go-addr 0` 留在 bootloader；`--no-verify` 跳过整页回读/自动核对。
+  - 只擦 `CONFIG_PAGES`，绝不 mass erase 或碰 bootloader / App 区；bootloader
+    若拒绝擦配置页（只允许 App 区），回读校验会明确报错并提示 J-Link 的擦除范围。
+  - 擦完按出厂默认（CYBERBEAST / Classic 1 Mbit/s / node 1）重连，核对
+    `prefs_loaded=false`、`prefs_sequence=0`、`pre_calibrated=false`、
+    `can_id/can_prot/can_baud`；`--no-check` 跳过。socketcan 与 flash 一样分两步，
+    `--bootloader` 下擦完跳过自动核对并打印手动命令。
+  - 交互 shell 同步提供 `erase_config(yes=True, ...)`。
+
+## 0.5.0
+
+- **LEGACY / CANopen 完整传输**：`--protocol cyberbeast|legacy|canopen` 现在是全局
+  连接选项（恢复出厂以外，`tree/dump/get/set/monitor/backup/restore/motion` 也能用）。
+  - **LEGACY**：把 `READ_VARS` / `SET_PV` / `SET_GAINS` / `SET_TFF` / `CONTROL` 包装成
+    合成 endpoint 描述符，参数名与 CYBERBEAST 对齐（`telemetry.position`、
+    `config.i_max`、`command.p_des` …）。`action.motor_mode/idle_mode/zero/
+    reset_config/erase_config/reboot` 都有对应帧。`CAN_VAR_VERSION` 只有
+    major.minor（没有 revision/unreleased），所以 shell 显示 `1.1.x`，
+    不伪造 `1.1.0`；完整版本用 CYBERBEAST/CANopen。
+  - **CANopen**：从 `canopen/od.json` 生成 `rmc/canopen_od.py`（`make canopen` /
+    `make check` 校验），`od.x<index>.<name>` 暴露整个 OD，常用对象另有
+    `config.*` / `telemetry.*` / `cia402.*` / `timing.*` 别名；SDO 支持
+    expedited + segmented（读 0x100A 版本字符串、写任意 OD 对象）。派生量
+    （位置/速度/转矩/母线/温度）换算成 SI 单位。
+  - `action.save/reset_config/erase_config/calibrate/reboot/clear_fault/nmt_start/nmt_stop`
+    在 CANopen 下直接走 OD/NMT（`calibrate` = 写 `0x2011:00="CALI"`，先失能）。
+- **统一运动命令**：`rmc motion csp|csv|torque|current`，三种协议同一套单位
+  （`--position` 输出轴转、`--velocity` 输出轴 RPM、`--torque` 输出轴 N·m、
+  `--current` 电机端 A）。不加 `--enable` 只做只读检查；`--csv` 导出采样。
+  - CYBERBEAST 走 `CyberBeastMaster` 的 CSP/CSV/TORQUE/CURRENT 帧；
+  - LEGACY 新增固件 opcode `0x7/0x8/0x9/0xA`，**所有多字节量统一小端**
+    （布局同 CYBERBEAST 同名帧，但 CYBERBEAST 是大端）；
+  - CANopen 走 CiA 402 的 RPDO1/2/3 + SYNC（RPDO1 带目标位置、RPDO2 目标速度、
+    RPDO3 目标转矩），状态从 TPDO1/2 取。
+- **固件**：
+  - LEGACY `CONTROL` 新增 `4=reset_config`、`5=erase_config`、`6=reboot`；
+    新增 `0x7 POS_CONTROL` / `0x8 VEL_CONTROL` / `0x9 TORQUE_CONTROL` /
+    `0xA CURRENT_CONTROL`，解码后复用 CYBERBEAST 的限幅/状态更新。
+  - CANopen OD 新增 `0x2000:05 prefs_loaded`、`:06 prefs_sequence`、
+    `:07 pre_calibrated`、`:08 gear_ratio`、`:09 max_phase_current`，
+    rmc 的参数树因此能读到恢复出厂状态、GR 和 I_MAX。
+- **shell**：`scan()` 按当前协议解释（LEGACY 主动探、CANopen 心跳、CYBERBEAST
+  消息类型）；`factory_reset()` 在 legacy/canopen 下也会把会话协议切回 CYBERBEAST。
+- 测试：新增 `test_legacy_transport.py` / `test_canopen_transport.py`（合成树、
+  segmented SDO、CSP RPDO/SYNC、dry-run 不发控制帧），共 147 项。
+
+## 0.4.0
+
+- **恢复出厂**：新增 `rmc factory-reset` / `rmc erase-config` / `rmc reset-config`，
+  以及库入口 `rmc.factory_reset(dev, mode="erase"|"defaults")` 和 shell 的
+  `factory_reset(...)`。
+  - `erase`（默认）：`action.erase_config` 擦掉两页配置（`0x0807C000`/`0x0807E000`），
+    回读校验后自动重启；下次上电 `prefs_loaded=false`、`prefs_sequence=0`，
+    参数/零点/标定/齿槽表全部回默认，旧固件留下的未知记录也一起清除。
+  - `defaults`：`action.reset_config` 把默认值写进 flash（旧行为，`prefs_loaded`
+    仍为 true）。
+  - 命令要求 `--yes`；执行前检查门极是否使能；动作应答后关闭链路，等待设备
+    重启，再按出厂默认（CYBERBEAST / Classic 1 Mbit/s / node 1）重连核对
+    `system.prefs_loaded` / `system.prefs_sequence`，并提示重新标定。
+  - 三种 CAN 协议都可用：`--protocol cyberbeast`（默认，endpoint 动作）、
+    `--protocol legacy`（`CONTROL=2` 停机 + `CONTROL=5/4`）、`--protocol canopen`
+    （先读 `0x6041` 失能，再写 `0x2010:00="ERAS"` 或 `0x1011:01="load"`）。
+    legacy/canopen 走原始帧，不需要 endpoint 描述符；`--protocol` 目前只在这三个
+    恢复出厂命令上提供，完整传输下一版。
+- 固件：新增 `preference_writer_erase()`（擦两页 + 回读校验，关中断、喂狗，
+  掉电时另一页仍是完整旧块）。
+
 ## 0.3.1
 
 - **变砖恢复**：新增 `rmc recover [固件] [--wait S]`（默认 60 s）——不连 App，

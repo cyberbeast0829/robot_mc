@@ -82,4 +82,7 @@ const float sin_tab[513] = {
     -2.44929371e-16
 };
 
+_Static_assert(sizeof(sin_tab) / sizeof(sin_tab[0]) == 513,
+               "sin_tab must stay on the 513-entry 2*pi/512 grid used by sincos_lut()");
+
 #endif /* INC_LOOKUP_H_ */

@@ -392,24 +392,9 @@ static void cb_update_pos_ff(float pos_out)
     controller.pos_ff_cycle = (int32_t)controller.loop_count;
 }
 
-static void cb_pos_control(const can_frame_t *f)
+bool cb_apply_pos_values(float pos_deg, float vel_rpm, float cur_a)
 {
-    float pos_deg, vel_rpm, cur_a;
-
-    if (can_is_fd()) {
-        /* CAN FD 12 字节：float32 × 3 */
-        if (f->len < 12u) { return; }
-        pos_deg = cb_be_get_f32(&f->data[0]);
-        vel_rpm = cb_be_get_f32(&f->data[4]);
-        cur_a   = cb_be_get_f32(&f->data[8]);
-    } else {
-        /* Classic 8 字节：float32 位置 + int16 RPM + int16 0.1A */
-        if (f->len < 8u) { return; }
-        pos_deg = cb_be_get_f32(&f->data[0]);
-        vel_rpm = (float)(int16_t)cb_be_get_u16(&f->data[4]);
-        cur_a   = (float)(int16_t)cb_be_get_u16(&f->data[6]) * 0.1f;
-    }
-    if (pos_deg != pos_deg) { return; }
+    if (pos_deg != pos_deg) { return false; }
 
     /* 软限位规则见 foc.h/foc.c 的 pos_cmd_limit()：界内钳到限位，
      * 界外放宽到当前位置（只能往界内给目标） */
@@ -420,6 +405,27 @@ static void cb_pos_control(const can_frame_t *f)
     controller.ctrl_mode = CTRL_POSITION;
     cb_update_pos_ff(controller.p_des);
     controller.timeout = 0;
+    return true;
+}
+
+static void cb_pos_control(const can_frame_t *f)
+{
+    float pos_deg, vel_rpm, cur_a;
+
+    if (can_is_fd()) {
+        /* CAN FD 12 字节：float32 × 3（大端） */
+        if (f->len < 12u) { return; }
+        pos_deg = cb_be_get_f32(&f->data[0]);
+        vel_rpm = cb_be_get_f32(&f->data[4]);
+        cur_a   = cb_be_get_f32(&f->data[8]);
+    } else {
+        /* Classic 8 字节：float32 位置 + int16 RPM + int16 0.1A（大端） */
+        if (f->len < 8u) { return; }
+        pos_deg = cb_be_get_f32(&f->data[0]);
+        vel_rpm = (float)(int16_t)cb_be_get_u16(&f->data[4]);
+        cur_a   = (float)(int16_t)cb_be_get_u16(&f->data[6]) * 0.1f;
+    }
+    if (!cb_apply_pos_values(pos_deg, vel_rpm, cur_a)) { return; }
 
     cb_mode = CB_MODE_POSITION;
     cb_ctrl_mode = CB_CM_POSITION;
@@ -429,19 +435,25 @@ static void cb_pos_control(const can_frame_t *f)
     }
 }
 
-static void cb_vel_control(const can_frame_t *f)
+bool cb_apply_vel_values(float vel_rpm, float cur_a)
 {
-    if (f->len < 8u) { return; }
-
-    float vel_rpm = cb_be_get_f32(&f->data[0]);
-    float cur_a   = cb_be_get_f32(&f->data[4]);
-    if (vel_rpm != vel_rpm) { return; }
+    if (vel_rpm != vel_rpm) { return false; }
 
     controller.v_des = fast_fmaxf(fast_fminf(vel_rpm * (TWO_PI_F / 60.0f), V_MAX), V_MIN);
     controller.v_limit = V_MAX;
     controller.i_cmd_max = cb_cur_limit(cur_a);
     controller.ctrl_mode = CTRL_VELOCITY;
     controller.timeout = 0;
+    return true;
+}
+
+static void cb_vel_control(const can_frame_t *f)
+{
+    if (f->len < 8u) { return; }
+
+    float vel_rpm = cb_be_get_f32(&f->data[0]);
+    float cur_a   = cb_be_get_f32(&f->data[4]);
+    if (!cb_apply_vel_values(vel_rpm, cur_a)) { return; }
 
     cb_mode = CB_MODE_VELOCITY;
     cb_ctrl_mode = CB_CM_VELOCITY;
@@ -454,7 +466,7 @@ static void cb_vel_control(const can_frame_t *f)
 /* TORQUE(0x03) / CURRENT(0x04)：线上是电机端量，本工程 t_ff 是输出端。
  * 不加 kp/kd，否则上一帧 MIT 的刚度会继续作用 —— 那就不是力矩模式了。
  * respond：0x03 单播要回 MIT 响应，0x04 按协议不回。 */
-static void cb_torque_like(const can_frame_t *f, float tau_out, bool respond)
+void cb_apply_torque_frame(float tau_out)
 {
     float lim = TORQUE_FS;              /* 输出端满量程：超过可达力矩只是电流环饱和 */
     if (lim <= 0.0f) { lim = 1.0f; }
@@ -470,6 +482,16 @@ static void cb_torque_like(const can_frame_t *f, float tau_out, bool respond)
     controller.i_cmd_max = I_MAX;
     controller.v_limit = V_MAX;
     controller.timeout = 0;
+}
+
+void cb_apply_current_frame(float amps_motor)
+{
+    cb_apply_torque_frame(amps_motor * KT * GR);    /* 电机端 A → 输出端 N·m */
+}
+
+static void cb_torque_like(const can_frame_t *f, float tau_out, bool respond)
+{
+    cb_apply_torque_frame(tau_out);
 
     cb_mode = CB_MODE_TORQUE;
     cb_ctrl_mode = CB_CM_TORQUE;
@@ -492,7 +514,7 @@ static void cb_current_control(const can_frame_t *f)
     if (f->len < 4u) { return; }
     float i_motor = cb_be_get_f32(&f->data[0]);
     if (i_motor != i_motor) { return; }
-    cb_torque_like(f, i_motor * KT * GR, false);    /* 电机端 A → 输出端 N·m */
+    cb_apply_current_frame(i_motor);                /* 电机端 A → 输出端 N·m */
 }
 
 /* ---- 系统管理 --------------------------------------------------------- */

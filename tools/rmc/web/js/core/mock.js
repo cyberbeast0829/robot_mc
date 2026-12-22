@@ -57,6 +57,7 @@ export const DEMO_PARAMS = [
 	{ id: 27, name: 'telemetry.gate_drive', type: 'bool', access: 'r', value: false },
 	{ id: 28, name: 'telemetry.loop_count', type: 'uint32', access: 'r', value: 123456 },
 	{ id: 29, name: 'telemetry.can_tec', type: 'uint8', access: 'r', value: 0 },
+	{ id: 30, name: 'telemetry.mode', type: 'uint8', access: 'r', value: 0 },
 	{ id: 90, name: 'system.serial_number', type: 'uint64', access: 'r', value: 0x0123456789abcdefn },
 	{ id: 91, name: 'system.fw_version_major', type: 'uint8', access: 'r', value: 1 },
 	{ id: 92, name: 'system.fw_version_minor', type: 'uint8', access: 'r', value: 0 },
@@ -68,11 +69,14 @@ export const DEMO_PARAMS = [
 	{ id: 98, name: 'system.prefs_loaded', type: 'bool', access: 'r', value: true },
 	{ id: 99, name: 'system.prefs_sequence', type: 'uint32', access: 'r', value: 5 },
 	{ id: 100, name: 'system.config_schema', type: 'uint16', access: 'r', value: 3 },
+	{ id: 101, name: 'system.save_status', type: 'uint8', access: 'r', value: 0 },
+	{ id: 102, name: 'config.pre_calibrated', type: 'bool', access: 'rw', value: false, persist: true },
 	{ id: 200, name: 'action.save', type: 'function', access: 'w' },
 	{ id: 201, name: 'action.reset_config', type: 'function', access: 'w' },
 	{ id: 202, name: 'action.erase_config', type: 'function', access: 'w' },
 	{ id: 203, name: 'action.calibrate', type: 'function', access: 'w' },
 	{ id: 204, name: 'action.enter_bootloader_mode', type: 'function', access: 'w' },
+	{ id: 205, name: 'action.reboot', type: 'function', access: 'w' },
 ];
 
 export function buildDescriptor(params) {
@@ -98,6 +102,7 @@ export class MockDevicePort {
 		node = 1, masterId = 0xfe, params = DEMO_PARAMS,
 		descriptorDelayMs = 0, heartbeatMs = 0, latencyMs = 0,
 		dropChunk = -1, duplicateChunk = -1, burst = false,
+		calibrationMs = 1200,
 	} = {}) {
 		this.node = node;
 		this.masterId = masterId;
@@ -120,6 +125,8 @@ export class MockDevicePort {
 		this.dropChunk = dropChunk;
 		this.duplicateChunk = duplicateChunk;
 		this.burst = burst;
+		this.calibrationMs = calibrationMs;
+		this._calTimer = null;
 
 		this.mode = 'app';
 		this.axisState = 1;
@@ -173,6 +180,7 @@ export class MockDevicePort {
 		this.closed = true;
 		if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
 		if (this.flushTimer) clearTimeout(this.flushTimer);
+		if (this._calTimer) clearTimeout(this._calTimer);
 		this.flushTimer = null;
 		this.txQueue.length = 0;
 		this.pending.splice(0).forEach((item) => item.resolve(false));
@@ -338,8 +346,23 @@ export class MockDevicePort {
 
 	_runAction(param) {
 		if (param.name === 'action.save') {
-			const seqParam = this.byName.get('system.prefs_sequence');
-			if (seqParam) this.values.set(seqParam.id, (this.values.get(seqParam.id) || 0) + 1);
+			this._bumpPrefs(1);
+			this._setValue('system.save_status', 1);
+		} else if (param.name === 'action.calibrate') {
+			// 模拟标定：短暂进入 CALIBRATION_MODE，收尾置 PRE_CALIBRATED 并写 flash
+			this._setValue('telemetry.mode', 1);
+			clearTimeout(this._calTimer);
+			this._calTimer = setTimeout(() => {
+				this._setValue('telemetry.mode', 0);
+				this._setValue('config.pre_calibrated', true);
+				this._setValue('system.save_status', 1);
+				this._bumpPrefs(1);
+			}, this.calibrationMs);
+		} else if (param.name === 'action.reboot') {
+			// 模拟重启：回到菜单态，参数保持（真实设备会从 flash 重新加载）
+			this.axisState = 1;
+			this.err = 0;
+			this._setValue('telemetry.mode', 0);
 		} else if (param.name === 'action.enter_bootloader_mode') {
 			setTimeout(() => {
 				this.mode = 'bootloader';
@@ -347,6 +370,16 @@ export class MockDevicePort {
 				this.err = 0;
 			}, 50);
 		}
+	}
+
+	_setValue(name, value) {
+		const param = this.byName.get(name);
+		if (param) this.values.set(param.id, value);
+	}
+
+	_bumpPrefs(delta) {
+		const param = this.byName.get('system.prefs_sequence');
+		if (param) this.values.set(param.id, (Number(this.values.get(param.id)) || 0) + delta);
 	}
 
 	async _descriptor(dest) {

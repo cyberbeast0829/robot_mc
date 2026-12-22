@@ -17,10 +17,13 @@ export class EpError extends Error {
 }
 
 export class EndpointClient {
-	constructor(bus, node) {
+	constructor(bus, node, { onWarn = null } = {}) {
 		this.bus = bus;
 		this.node = node;
 		this.crc = 0;
+		this.onWarn = onWarn;
+		this.ackWarned = false;
+		this.ackBroken = false;
 	}
 
 	/** 下载并校验描述符，返回 Uint8Array（ASCII JSON）。 */
@@ -166,7 +169,17 @@ export class EndpointClient {
 		return decodeValue(ep.type, out);
 	}
 
-	write(ep, value, { verify = true } = {}) {
+	/**
+	 * 写端点。
+	 *
+	 * ⚠ 台架实测（fw 1.1.4.1，2026-12-12）：这台设备的 **PARAM_WRITE 应答帧是坏的**
+	 * （ID 的 src 字段和载荷都不对，`rmc` 的 Python 实现同样报"写没有应答"），
+	 * 但**写入本身是生效的**。所以这里不把 ACK 当成败依据：
+	 *   - ACK 只等 `ackTimeout`（默认 400 ms；确认过"这台设备不回 ACK"之后降到 60 ms）；
+	 *   - `verify` 时以**读回值**为准（协议本身也是这么要求的：ACK 不带成败位）；
+	 *   - 只在第一次提醒一句，别每次写都刷屏。
+	 */
+	write(ep, value, { verify = true, ackTimeout = 400 } = {}) {
 		let bytes;
 		try {
 			bytes = encodeValue(ep.type, value);
@@ -187,8 +200,10 @@ export class EndpointClient {
 
 		return this.bus.exclusive(async () => {
 			this.bus.purge({ msgtype: CB_MSG.PARAM_WRITE, node: this.node });
+			// 已知不回 ACK 的设备不用每次等满超时
+			const timeout = this.ackBroken ? 60 : ackTimeout;
 			const waiter = this.bus.waitFor({
-				msgtype: CB_MSG.PARAM_WRITE, node: this.node, timeout: 1500,
+				msgtype: CB_MSG.PARAM_WRITE, node: this.node, timeout,
 				match: (fields, frame) => frame.data.length >= 3
 					&& (((frame.data[1] << 8) | frame.data[2]) === ep.id),
 			});
@@ -200,14 +215,28 @@ export class EndpointClient {
 				this.bus.cancelWaiter(waiter);
 				throw error;
 			}
+			let ackMissing = false;
 			try {
 				await waiter;
-			} catch (error) {
+			} catch {
+				ackMissing = true;
+			}
+			if (!ackMissing) {
+				// ACK 不带成败位 ⇒ 读回才知道是被限幅、被拒绝还是真写进去了
+				return verify ? this._readLocked(ep) : null;
+			}
+			if (!verify) {
 				throw new EpError(`${ep.name}: 写没有应答（长度/分段不匹配，或总线丢帧）`, 'timeout');
 			}
-			// ACK 不带成败位 ⇒ 读回才知道是被限幅、被拒绝还是真写进去了
-			if (verify) return this._readLocked(ep);
-			return null;
+			// 没有 ACK：以读回值为准（写入本身通常已经生效）
+			const readBack = await this._readLocked(ep);
+			this.ackBroken = true;
+			if (!this.ackWarned) {
+				this.ackWarned = true;
+				this.onWarn?.('warn', '设备没有回写应答（PARAM_WRITE ACK 帧异常），已改为读回校验写入结果；'
+					+ '这是该固件的已知问题，不影响读写');
+			}
+			return readBack;
 		});
 	}
 

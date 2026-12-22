@@ -158,3 +158,57 @@ int preference_writer_save(PreferenceWriter *pr){
 	pr->loaded = 1;
 	return 1;
 }
+
+/* 删除配置区（恢复出厂）：擦掉两页，回读校验全 0xFF。
+ *
+ * 与 preference_writer_save() 同样的约束：只在主循环、门极关闭时调用；
+ * 关中断覆盖整段擦除（擦除期间任何 flash 访问都会挂住 CPU），看门狗在这里喂，
+ * 因为控制中断被屏蔽了。
+ *
+ * 掉电安全：如果只擦完一页就掉电，另一页仍是完整旧块，下次上电会加载它；
+ * 两页都擦完才算成功。成功后调用方要复位，让 main() 的
+ * config_apply_defaults() 重新填默认值——本拍 RAM 里的旧配置故意不动。 */
+int preference_writer_erase(PreferenceWriter *pr){
+	int ok = 1;
+
+	IWDG_ReloadKey();
+	__disable_irq();
+
+	if(flash_wait_idle()){
+		FLASH_Unlock();
+		for(int s = 0; s < N_SECTORS; s++){
+			if(FLASH_EraseOnePage(sector_addr[s]) != FLASH_EOP){ok = 0;}
+			IWDG_ReloadKey();
+		}
+		flash_wait_idle();	// let the last erase finish before touching CTRL again
+		FLASH_Lock();
+	}
+	else{
+		ok = 0;
+	}
+
+	__enable_irq();
+	IWDG_ReloadKey();
+
+	/* Verify what actually landed in flash.  An erased word reads 0xFFFFFFFF;
+	 * scan the whole page (16 KB total, a fraction of a millisecond) so a page
+	 * the controller reported as erased but that still holds data anywhere is
+	 * caught, not just the first/last word. */
+	if(ok){
+		for(int s = 0; s < N_SECTORS; s++){
+			const volatile uint32_t *page = (const volatile uint32_t *)sector_addr[s];
+			for(uint32_t i = 0; i < (PREFS_PAGE_SIZE / 4u); i++){
+				if(page[i] != 0xFFFFFFFFu){ok = 0; break;}
+			}
+			if(!ok){break;}
+		}
+	}
+	if(!ok){return 0;}
+
+	/* Same state as a blank chip: the next save targets the other page. */
+	pr->active_sector = 0;
+	pr->sequence = 0;
+	pr->schema = PREFS_SCHEMA;
+	pr->loaded = 0;
+	return 1;
+}

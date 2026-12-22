@@ -20,3 +20,7 @@ __pycache__/
 .piptmp/
 *.egg-info/
 .hfhome/
+build-standalone/
+build-host/
+segger_embedded_studio/
+marketing/

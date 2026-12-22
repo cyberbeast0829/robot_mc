@@ -21,4 +21,14 @@ uint8_t cb_id_source(uint32_t id);
 bool cb_bus_master_seen(void);
 void cb_forget_bus_master(void);
 
+/* 控制帧的“纯应用”部分（解码 + 限幅 + 写 controller），供 CYBERBEAST 与
+ * 旧 11-bit 协议的 0x7/0x8/0x9/0xA 共用。返回 false 表示帧长度/NaN 不合法，
+ * 调用方不要置 cb_mode / 不要回应答。 */
+/* 已经解码好的值（与线上字节序无关），供 CYBERBEAST 与 LEGACY 小端帧复用
+ * 同一套限幅/状态更新。 */
+bool cb_apply_pos_values(float pos_deg, float vel_rpm, float cur_a);
+bool cb_apply_vel_values(float vel_rpm, float cur_a);
+void cb_apply_torque_frame(float tau_out);		// 输出端 N·m
+void cb_apply_current_frame(float amps_motor);	// 电机端 A
+
 #endif /* CAN_CYBERBEAST_H */

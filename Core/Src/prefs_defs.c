@@ -127,6 +127,9 @@ const prefs_entry_t prefs_entries[] = {
 	{312, PREFS_T_F32, 4, (void *)&(OVERLOAD_COOL_TAU)},
 	{313, PREFS_T_F32, 4, (void *)&(OVERLOAD_WARN)},
 	{314, PREFS_T_F32, 4, (void *)&(OVERLOAD_FOLDBACK)},
+	{318, PREFS_T_F32, 4, (void *)&(CANOPEN_POS_UNITS)},
+	{319, PREFS_T_F32, 4, (void *)&(CANOPEN_RATED_TORQUE)},
+	{324, PREFS_T_F32, 4, (void *)&(TRAP_JERK_LIMIT)},
 };
 const unsigned prefs_entry_count = sizeof(prefs_entries) / sizeof(prefs_entries[0]);
 
@@ -195,8 +198,8 @@ void config_apply_defaults(void){
 	PRE_CALIBRATED = 0;
 	DECEL_LIMIT = 200.0f;
 	INPUT_MODE = 2;
-	INPUT_BW = 10.0f;
-	TORQUE_RAMP_RATE = 1.0f;
+	INPUT_BW = 20.0f;
+	TORQUE_RAMP_RATE = 50.0f;
 	VEL_LIMIT_EN = 1;
 	TORQUE_VEL_LIM_EN = 0;
 	GEAR_TEETH_FIRST = 32;
@@ -205,7 +208,7 @@ void config_apply_defaults(void){
 	GEAR_ZERO_COUNT = 0;
 	GEAR_REF_VALID = 0;
 	GEAR_SEC_REVERSED = 1;
-	VEL_RAMP_RATE = 0.0f;
+	VEL_RAMP_RATE = 50.0f;
 	TRAP_VEL_LIMIT = 0.0f;
 	TRAP_ACCEL_LIMIT = 0.0f;
 	TRAP_DECEL_LIMIT = 0.0f;
@@ -248,6 +251,9 @@ void config_apply_defaults(void){
 	OVERLOAD_COOL_TAU = 0.0f;
 	OVERLOAD_WARN = 0.8f;
 	OVERLOAD_FOLDBACK = 0.0f;
+	CANOPEN_POS_UNITS = 65536.0f;
+	CANOPEN_RATED_TORQUE = 0.0f;
+	TRAP_JERK_LIMIT = 1000.0f;
 }
 
 void config_apply_limits(void){
@@ -303,7 +309,7 @@ void config_apply_limits(void){
 	if(CAN_TIMEOUT < 0){CAN_TIMEOUT = 0;}
 	if(CAN_TIMEOUT > 100000){CAN_TIMEOUT = 100000;}
 	if(CAN_PROT < 0){CAN_PROT = 0;}
-	if(CAN_PROT > 1){CAN_PROT = 1;}
+	if(CAN_PROT > 2){CAN_PROT = 2;}
 	if(CAN_BAUD < 50000){CAN_BAUD = 50000;}
 	if(CAN_BAUD > 5000000){CAN_BAUD = 5000000;}
 	if(CAN_HB_MS < 0){CAN_HB_MS = 0;}
@@ -381,11 +387,11 @@ void config_apply_limits(void){
 	if(DECEL_LIMIT < 0.0f){DECEL_LIMIT = 0.0f;}
 	if(DECEL_LIMIT > 100000.0f){DECEL_LIMIT = 100000.0f;}
 	if(INPUT_MODE < 0){INPUT_MODE = 0;}
-	if(INPUT_MODE > 9){INPUT_MODE = 9;}
-	if(!isfinite(INPUT_BW)){INPUT_BW = 10.0f;}
+	if(INPUT_MODE > 10){INPUT_MODE = 10;}
+	if(!isfinite(INPUT_BW)){INPUT_BW = 20.0f;}
 	if(INPUT_BW < 1.0f){INPUT_BW = 1.0f;}
 	if(INPUT_BW > 200.0f){INPUT_BW = 200.0f;}
-	if(!isfinite(TORQUE_RAMP_RATE)){TORQUE_RAMP_RATE = 1.0f;}
+	if(!isfinite(TORQUE_RAMP_RATE)){TORQUE_RAMP_RATE = 50.0f;}
 	if(TORQUE_RAMP_RATE < 0.0f){TORQUE_RAMP_RATE = 0.0f;}
 	if(TORQUE_RAMP_RATE > 10000.0f){TORQUE_RAMP_RATE = 10000.0f;}
 	if(VEL_LIMIT_EN > 1){VEL_LIMIT_EN = 1;}
@@ -399,7 +405,7 @@ void config_apply_limits(void){
 	if(GEAR_ZERO_PHASE > 1.0f){GEAR_ZERO_PHASE = 1.0f;}
 	if(GEAR_REF_VALID > 1){GEAR_REF_VALID = 1;}
 	if(GEAR_SEC_REVERSED > 1){GEAR_SEC_REVERSED = 1;}
-	if(!isfinite(VEL_RAMP_RATE)){VEL_RAMP_RATE = 0.0f;}
+	if(!isfinite(VEL_RAMP_RATE)){VEL_RAMP_RATE = 50.0f;}
 	if(VEL_RAMP_RATE < 0.0f){VEL_RAMP_RATE = 0.0f;}
 	if(VEL_RAMP_RATE > 100000.0f){VEL_RAMP_RATE = 100000.0f;}
 	if(!isfinite(TRAP_VEL_LIMIT)){TRAP_VEL_LIMIT = 0.0f;}
@@ -504,4 +510,13 @@ void config_apply_limits(void){
 	if(!isfinite(OVERLOAD_FOLDBACK)){OVERLOAD_FOLDBACK = 0.0f;}
 	if(OVERLOAD_FOLDBACK < 0.0f){OVERLOAD_FOLDBACK = 0.0f;}
 	if(OVERLOAD_FOLDBACK > 1.0f){OVERLOAD_FOLDBACK = 1.0f;}
+	if(!isfinite(CANOPEN_POS_UNITS)){CANOPEN_POS_UNITS = 65536.0f;}
+	if(CANOPEN_POS_UNITS < 1.0f){CANOPEN_POS_UNITS = 1.0f;}
+	if(CANOPEN_POS_UNITS > 16777216.0f){CANOPEN_POS_UNITS = 16777216.0f;}
+	if(!isfinite(CANOPEN_RATED_TORQUE)){CANOPEN_RATED_TORQUE = 0.0f;}
+	if(CANOPEN_RATED_TORQUE < 0.0f){CANOPEN_RATED_TORQUE = 0.0f;}
+	if(CANOPEN_RATED_TORQUE > 1000.0f){CANOPEN_RATED_TORQUE = 1000.0f;}
+	if(!isfinite(TRAP_JERK_LIMIT)){TRAP_JERK_LIMIT = 1000.0f;}
+	if(TRAP_JERK_LIMIT < 0.0f){TRAP_JERK_LIMIT = 0.0f;}
+	if(TRAP_JERK_LIMIT > 1000000.0f){TRAP_JERK_LIMIT = 1000000.0f;}
 }

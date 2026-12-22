@@ -86,8 +86,12 @@ HELP_TEXT = """\
   backup(file=None)     persist 参数导出 JSON
   restore(file, ...)    回写 JSON（默认 dry-run）
   save(device=None)     调用 action.save（写 flash）
+  factory_reset(device=None, defaults=False, yes=False)
+                        恢复出厂并重启；默认删除配置区，defaults=True 只写默认值（不可逆，需 yes=True）
   flash("build/x.bin")  CAN OTA 升级（进 bootloader → 擦/写/校验 → 跳回 App）
   flash("build/x.bin", enter=False, wait=60)   设备已停在 bootloader / 变砖恢复
+  erase_config(yes=True)  恢复出厂：擦两页配置（参数/零点/标定）→ 跳回 App
+  erase_config(yes=True, enter=False, wait=60)  App 连不上 / 设备已在 bootloader
   plot("m0.telemetry.position", window=10)  实时曲线（需 matplotlib）
 
 示例：
@@ -262,6 +266,7 @@ class ShellSession:
                 "master_id": params.get("master_id"),
                 "timeout": params.get("timeout"),
                 "tty_baudrate": params.get("tty_baudrate"),
+                "protocol": params.get("protocol", "cyberbeast"),
             }
             can_args = {key: value for key, value in can_args.items()
                         if value is not None}
@@ -316,11 +321,15 @@ def _paint(text, color):
 
 
 def _firmware_string(info):
-    parts = [info.get("fw_version_" + key)
-             for key in ("major", "minor", "revision")]
-    if any(part is None for part in parts):
+    major = info.get("fw_version_major")
+    minor = info.get("fw_version_minor")
+    if major is None or minor is None:
         return "unknown"
-    version = ".".join(str(int(part)) for part in parts)
+    revision = info.get("fw_version_revision")
+    version = "%d.%d" % (int(major), int(minor))
+    # LEGACY 的 CAN_VAR_VERSION 只有 major + 0.01*minor；没有 revision 时
+    # 不要伪造成 0，明确显示 1.1.x。
+    version += ".x" if revision is None else ".%d" % int(revision)
     unreleased = info.get("fw_version_unreleased")
     if unreleased is not None:
         version += "." + str(int(unreleased))
@@ -458,6 +467,7 @@ def build_namespace(session, live_ns):
         params.update(kwargs)
         params.pop("port", None)
         params.pop("usb", None)
+        protocol = params.get("protocol", "cyberbeast")
         can_args = {
             "interface": params.get("interface"),
             "channel": params.get("channel"),
@@ -468,14 +478,23 @@ def build_namespace(session, live_ns):
             "master_id": params.get("master_id"),
             "timeout": params.get("timeout"),
             "tty_baudrate": params.get("tty_baudrate"),
+            "protocol": protocol,
         }
         can_args = {key: value for key, value in can_args.items()
                     if value is not None}
-        counts = session.can_manager.link(**can_args).sniff(seconds)
-        by_source = {}
-        for (source, msgtype), count in counts.items():
-            by_source.setdefault(source, {})[msgtype] = count
-        ops.print_scan(by_source, params.get("node_id"))
+        link = session.can_manager.link(**can_args)
+        if protocol == "legacy":
+            from .legacy import probe
+            version = probe(link.bus, can_args.get("node_id", 1),
+                            timeout=min(0.5, seconds))
+            by_source = ({can_args.get("node_id", 1): {"version": version}}
+                         if version is not None else {})
+        else:
+            counts = link.sniff(seconds)
+            by_source = {}
+            for (source, msgtype), count in counts.items():
+                by_source.setdefault(source, {})[msgtype] = count
+        ops.print_scan(by_source, params.get("node_id"), protocol=protocol)
 
     def probe(seconds=2.0, device=None):
         return ops.probe(session.select(device), seconds=seconds)
@@ -508,6 +527,25 @@ def build_namespace(session, live_ns):
     def save(device=None):
         if not session.select(device).save():
             print("固件没有 action.save。")
+
+    def factory_reset(device=None, defaults=False, yes=False):
+        from .reset import factory_reset as do_reset
+
+        target = session.select(device)
+        mode = "defaults" if defaults else "erase"
+        what = ("写出厂默认值（action.reset_config）" if defaults
+                else "删除两页配置区（action.erase_config）")
+        if not yes:
+            print("恢复出厂会%s，随后设备自动重启；参数/零点/标定全部回到默认值。"
+                  % what)
+            print("确认后调用 factory_reset(yes=True)。")
+            return None
+        do_reset(target, mode=mode, verify=False)
+        # 恢复出厂后 can_prot 回到 CYBERBEAST；shell 的自动发现也要跟着换回来。
+        session.connect_kwargs["protocol"] = "cyberbeast"
+        print("已受理；设备约 0.5 s 后重启。重连后按出厂默认"
+              "（CYBERBEAST / 1 Mbit/s / node 1）核对，并重新标定。")
+        return None
 
     def flash(firmware, device=None, wait=None, verify=True, go_addr=None,
               enter=True, interface=None, channel=None, tty_baudrate=None,
@@ -592,6 +630,86 @@ def build_namespace(session, live_ns):
             if monitor is not None:
                 monitor.start()
 
+    def erase_config(device=None, wait=None, verify=True, go_addr=None,
+                     enter=True, interface=None, channel=None,
+                     tty_baudrate=None, erase_timeout=120.0, yes=False):
+        """恢复出厂：擦两页配置（参数/零点/标定）→ 跳回 App。
+
+        App 连不上（起不来/停在 bootloader）时用
+        ``erase_config(yes=True, enter=False, wait=60)``。会先停掉后台发现、
+        断开所有设备并关掉共享 CAN 总线（bootloader 固定 500 kbit/s）。
+        """
+        if not yes:
+            raise EpError("这是不可逆操作：擦两页配置（0x0807C000/0x0807E000），"
+                          "参数/零点/标定全部回到默认值。确认后加 yes=True 再执行")
+        target = session.select(device) if (device is not None or session.device) else None
+        if target is not None:
+            link = target.link
+            if not getattr(link, "is_can", False):
+                raise EpError("erase_config 只走 CAN：OpenBootloader 只有 CAN 通道")
+            if interface is not None and interface != link.interface:
+                raise EpError("当前设备在 --interface %s 上：先 disconnect/connect 换通道，"
+                              "或去掉 interface=" % link.interface)
+            if channel is not None and channel != link.channel:
+                raise EpError("当前设备在 %s 上：先 disconnect/connect 换通道，"
+                              "或去掉 channel=" % link.channel)
+            interface = link.interface
+            channel = link.channel
+            tty_baudrate = tty_baudrate or getattr(link, "tty_baudrate", 115200)
+            app_bitrate = link.bitrate
+        else:
+            interface = (interface or session.connect_kwargs.get("interface")
+                         or DEFAULT_CAN_INTERFACE)
+            channel = channel or session.connect_kwargs.get("channel")
+            tty_baudrate = (tty_baudrate
+                            or session.connect_kwargs.get("tty_baudrate", 115200))
+            app_bitrate = session.connect_kwargs.get("bitrate", DEFAULT_CAN_BITRATE)
+        if enter and target is None:
+            raise EpError("没有已连接设备：设备已在 bootloader 时用 "
+                          "erase_config(enter=False, wait=60)")
+        if interface == "socketcan" and enter \
+                and app_bitrate != ota.BOOTLOADER_BITRATE:
+            raise EpError("socketcan 的速率只能由内核设置（bootloader 固定 500 kbit/s）："
+                          "先在 shell 外分两步\n"
+                          "  1) rmc --interface socketcan --channel %s call "
+                          "action.enter_bootloader_mode\n"
+                          "  2) sudo ip link set %s down && sudo ip link set %s up "
+                          "type can bitrate 500000\n"
+                          "再回到 shell：erase_config(yes=True, enter=False)"
+                          % (channel, channel, channel))
+        if go_addr is None:
+            jump = ota.APP_BASE
+        else:
+            jump = None if go_addr == 0 else go_addr
+        monitor = getattr(session, "monitor", None)
+        if monitor is not None:
+            monitor.stop()
+        try:
+            if enter:
+                ota.enter_bootloader(target, log=print)
+            for name in [name for name, _device in session.snapshot()]:
+                session.disconnect(name)
+                live_ns()[name] = _NoDevice(name)
+            session.can_manager.close()
+            if enter:
+                time.sleep(ota.RESET_SETTLE)
+            if wait is None:
+                wait = 0.0 if enter else ota.RECOVERY_WAIT
+            bus = ota.open_bootloader_bus(interface, channel, tty_baudrate,
+                                         log=print)
+            try:
+                if wait and not ota.wait_for_sync(bus, wait, log=print):
+                    raise EpError("在 %.0f s 内没有收到 SYNC ACK：确认设备停在 "
+                                  "bootloader、通道正确" % wait)
+                return ota.erase_config_pages(bus, verify=verify,
+                                              erase_timeout=erase_timeout,
+                                              go_addr=jump, log=print)
+            finally:
+                bus.close()
+        finally:
+            if monitor is not None:
+                monitor.start()
+
     def plot(*names, device=None, **kwargs):
         from . import liveplot
         if names:
@@ -620,7 +738,9 @@ def build_namespace(session, live_ns):
         "backup": backup,
         "restore": restore,
         "save": save,
+        "factory_reset": factory_reset,
         "flash": flash,
+        "erase_config": erase_config,
         "plot": plot,
         "rmc": __import__("rmc"),
     }

@@ -46,6 +46,9 @@
 #define INPUT_MODE_MIRROR		7	// 不支持
 #define INPUT_MODE_TUNING		8	// 不支持
 #define INPUT_MODE_MIT			9	// 等同 PASSTHROUGH（我们的阻抗律本来就是 MIT 语义）
+#define INPUT_MODE_SCURVE		10	// S 曲线位置规划（加加速度受限），见 motion_law.h
+/* controller.input_mode_override 的"不覆盖"值：用 config.input_mode */
+#define INPUT_MODE_USE_CONFIG	0xFF
 
 /* 惯量标定（action.measure_inertia）的阶段。非 0 时 motion_control() 独占控制权，
  * 顺序执行：静置 → 试探突破电流 → 静置 → 电流台阶 LO → 静置 → 台阶 HI → 计算。
@@ -152,8 +155,20 @@ typedef struct{
      * TORQUE_RAMP 在阻抗模式下给 t_ff 限斜率。切模式时由 motion_seed() 对齐。 */
     uint8_t input_mode_prev;                                // 上一拍的 INPUT_MODE_x（检测模式切换）
     ml_trap_t pos_trap;                                     // TRAP_TRAJ 规划器
+    ml_scurve_t pos_scurve;                                 // SCURVE 规划器
     ml_posf_t pos_filter;                                   // POS_FILTER 滤波状态
     float t_ff_slew;                                        // TORQUE_RAMP 斜坡后的 t_ff（N·m）
+
+    /* ---- 协议级覆盖（CANopen CiA 402 的 PP/PV 用）----
+     * 这些字段只改"喂给控制环的设定值/限值"，不选控制律（那是 ctrl_mode）。
+     * input_mode_override = INPUT_MODE_USE_CONFIG 时用 config.input_mode；
+     * 其余三个 = 0 时回退到 config.trap_* / config.vel_ramp_rate。
+     * zero_commands() 会把它们全部复位，所以超时/退出电机模式后行为回到用户配置。 */
+    uint8_t input_mode_override;
+    float pp_vel_limit;                                     // PP 巡航速度 rad/s（输出轴）
+    float pp_accel_limit;                                   // PP 加速度 rad/s²
+    float pp_decel_limit;                                   // PP 减速度 rad/s²
+    float pv_ramp_rate;                                     // PV 斜率 rad/s²
 
     /* ---- 惯量标定（action.measure_inertia；inertia_state == INERTIA_IDLE 时全 0）----
      * 测出来的是**输出端**惯量 J（kg·m^2），写 config.inertia，但**不写 flash**。 */

@@ -6,8 +6,15 @@
  *
  *   BOOT  : 0x08000000, 0x08000 (OpenBootloader, 32 KB - not part of this image)
  *   FLASH : 0x08008000, 0x74000 (application, 464 KB)
- *   SRAM  : 0x20000000, 0x23FF0 (application RW/ZI + stack)
- *   NOINIT: 0x20023FF0, 0x10    (not zero-initialised on startup)
+ *   SRAM  : 0x20000000, 0x23000 (application RW/ZI + stack)
+ *
+ * The 16-byte NO_INIT region (0x20023FF0) is the address the OpenBootloader
+ * polls for _reboot_cookie, so it must stay exactly there.  Anything that only
+ * needed to survive a watchdog reset must live BELOW 0x20023F60: the bootloader
+ * runs on every reset and its stack descends to just under 0x20023FF0
+ * (measured 2026-12-09: 0x20023F60..0x20023FEF came back full of stack
+ * leftovers after every boot), which is why the application RAM stops at
+ * 0x20023000 and leaves that 4 KB as bootloader slack.
  *
  * The application runs behind the OpenBootloader, which occupies the first
  * 32 KB and jumps here 200 ms after reset unless a CAN SYNC frame asks it to
@@ -23,7 +30,7 @@
 ENTRY(Reset_Handler)
 
 /* Highest address of the user mode stack (top of the normal SRAM region) */
-_estack = ORIGIN(RAM) + LENGTH(RAM);   /* 0x20023FF0 */
+_estack = ORIGIN(RAM) + LENGTH(RAM);   /* 0x20023000 */
 
 _Min_Heap_Size  = 0x200;    /* required amount of heap  */
 _Min_Stack_Size = 0x1000;   /* required amount of stack */
@@ -31,7 +38,7 @@ _Min_Stack_Size = 0x1000;   /* required amount of stack */
 MEMORY
 {
   FLASH  (rx)  : ORIGIN = 0x08008000, LENGTH = 0x74000
-  RAM    (xrw) : ORIGIN = 0x20000000, LENGTH = 0x23FF0
+  RAM    (xrw) : ORIGIN = 0x20000000, LENGTH = 0x23000
   NOINIT (xrw) : ORIGIN = 0x20023FF0, LENGTH = 0x10
 }
 

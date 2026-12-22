@@ -340,7 +340,7 @@
               <MiscControls></MiscControls>
               <Define>N32H473,ARM_MATH_CM4,HSE_VALUE=24000000,__weak="__attribute__((weak))",__packed="__attribute__((__packed__))"</Define>
               <Undefine></Undefine>
-              <IncludePath>..\Core\Inc;..\Drivers\CMSIS\core;..\Drivers\CMSIS\device;..\Drivers\n32h47x_48x_std_periph_driver\inc;..\Drivers\n32h47x_48x_usbfsd_driver\inc</IncludePath>
+              <IncludePath>..\Core\Inc;..\third_party\CANopenNode;..\Drivers\CMSIS\core;..\Drivers\CMSIS\device;..\Drivers\n32h47x_48x_std_periph_driver\inc;..\Drivers\n32h47x_48x_usbfsd_driver\inc</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -413,6 +413,31 @@
               <FileName>can_proto.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\Core\Src\can_proto.c</FilePath>
+            </File>
+            <File>
+              <FileName>cia402.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\cia402.c</FilePath>
+            </File>
+            <File>
+              <FileName>canopen_glue.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\canopen_glue.c</FilePath>
+            </File>
+            <File>
+              <FileName>canopen_app.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\canopen_app.c</FilePath>
+            </File>
+            <File>
+              <FileName>CO_driver_n32.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\CO_driver_n32.c</FilePath>
+            </File>
+            <File>
+              <FileName>OD.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\OD.c</FilePath>
             </File>
             <File>
               <FileName>slcan.c</FileName>
@@ -905,6 +930,51 @@
               <FileName>usbfsd_sil.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\Drivers\n32h47x_48x_usbfsd_driver\src\usbfsd_sil.c</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>CANopenNode</GroupName>
+          <Files>
+            <File>
+              <FileName>CANopen.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\third_party\CANopenNode\CANopen.c</FilePath>
+            </File>
+            <File>
+              <FileName>CO_NMT_Heartbeat.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\third_party\CANopenNode\301\CO_NMT_Heartbeat.c</FilePath>
+            </File>
+            <File>
+              <FileName>CO_Emergency.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\third_party\CANopenNode\301\CO_Emergency.c</FilePath>
+            </File>
+            <File>
+              <FileName>CO_SDOserver.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\third_party\CANopenNode\301\CO_SDOserver.c</FilePath>
+            </File>
+            <File>
+              <FileName>CO_SYNC.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\third_party\CANopenNode\301\CO_SYNC.c</FilePath>
+            </File>
+            <File>
+              <FileName>CO_PDO.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\third_party\CANopenNode\301\CO_PDO.c</FilePath>
+            </File>
+            <File>
+              <FileName>CO_ODinterface.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\third_party\CANopenNode\301\CO_ODinterface.c</FilePath>
+            </File>
+            <File>
+              <FileName>CO_fifo.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\third_party\CANopenNode\301\CO_fifo.c</FilePath>
             </File>
           </Files>
         </Group>

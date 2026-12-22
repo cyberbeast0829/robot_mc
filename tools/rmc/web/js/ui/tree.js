@@ -2,6 +2,7 @@
 // 动作端点只渲染成按钮（读动作端点 = 执行，绝不能出现在刷新路径里）。
 
 import { el, clear, fmt, requireDevice, toast } from './dom.js';
+import { runCalibration, runSaveFlash } from '../core/quick.js';
 
 const DANGER = /(reboot|erase_config|reset_config|enter_bootloader|enter_dfu|factory|calibrate)/i;
 
@@ -21,6 +22,37 @@ export function mountTree(ctx, root) {
 	const chkWritable = el('input', { type: 'checkbox', onchange: () => applyFilter() });
 	const statusLabel = el('span', { class: 'hint' });
 
+	// ---- 常用动作：标定 / 保存到 flash / 重启 ------------------------------
+	//
+	// 三个 action 的成败都不体现在 CAN 应答里，所以都靠读状态判定进度：
+	// 标定看 telemetry.mode + config.pre_calibrated，保存看 system.prefs_sequence
+	// 递增（见 core/quick.js）。
+	const quickFill = el('i', {});
+	const quickBar = el('div', { class: 'ota-progress', hidden: true }, quickFill);
+	const quickState = el('span', { class: 'state' });
+	let quickBusy = false;
+
+	const btnCalibrate = el('button', {
+		id: 'qa-calibrate', class: 'primary', text: '校准',
+		title: 'action.calibrate（要求 MENU_MODE）。完成后固件自动置 PRE_CALIBRATED 并写 flash',
+		onclick: () => calibrate(),
+	});
+	const btnSaveFlash = el('button', {
+		id: 'qa-save', text: '保存到 flash',
+		title: 'action.save（要求门极关闭）。结果看 system.prefs_sequence 是否递增',
+		onclick: () => saveFlash(),
+	});
+	const btnReboot = el('button', {
+		id: 'qa-reboot', text: '重启',
+		title: 'action.reboot：设备复位后会自动重连并重新扫描总线',
+		onclick: () => rebootDevice(),
+	});
+
+	const quickActions = el('div', { class: 'quickbar' },
+		el('span', { class: 'hint', text: '常用操作' }),
+		btnCalibrate, btnSaveFlash, btnReboot,
+		quickBar, quickState);
+
 	const toolbar = el('div', { class: 'toolbar' },
 		search, btnRefresh, btnReload,
 		el('label', { class: 'hint' }, chkWritable, ' 只看可写'),
@@ -31,7 +63,135 @@ export function mountTree(ctx, root) {
 		el('summary', {}, '备份 / 恢复 / 恢复出厂 ', el('span', { class: 'count', text: 'persist 参数、出厂擦除' })),
 		el('div', {}));
 	const backupHost = backupDetails.lastChild;
-	root.append(toolbar, backupDetails, list);
+	root.append(quickActions, toolbar, backupDetails, list);
+
+	function setQuickUi({ percent = null, text = '', kind = '' } = {}) {
+		if (percent === null) {
+			quickBar.hidden = true;
+			quickFill.classList.remove('indeterminate');
+			quickFill.style.width = '0%';
+		} else if (percent === 'indeterminate') {
+			quickBar.hidden = false;
+			quickFill.classList.add('indeterminate');
+			quickFill.style.width = '35%';
+		} else {
+			quickBar.hidden = false;
+			quickFill.classList.remove('indeterminate');
+			quickFill.style.width = Math.max(0, Math.min(100, percent)) + '%';
+		}
+		quickState.textContent = text;
+		quickState.className = 'state ' + kind;
+	}
+
+	function setQuickBusy(busy) {
+		quickBusy = busy;
+		for (const button of [btnCalibrate, btnSaveFlash, btnReboot]) button.disabled = busy;
+	}
+
+	/** 动作结束后把相关的那些行重新读一次（表格里显示的是旧值）。 */
+	async function reloadRowsByName(names) {
+		const rows = [];
+		for (const group of groups) {
+			for (const row of group.rows) {
+				if (names.includes(row.ep.name)) rows.push(row);
+			}
+		}
+		if (rows.length) await loadRows(rows);
+	}
+
+	async function calibrate() {
+		if (!device) { toast('先选择节点', 'err'); return; }
+		if (quickBusy) { toast('上一个动作还没结束', ''); return; }
+		if (!window.confirm('开始标定（action.calibrate）？\n\n'
+			+ '电机会转：分相序 → 编码器偏置 → 电阻/电感/磁链。全程不要断电，约 10~60 s。\n'
+			+ '标定成功后固件会自动置 PRE_CALIBRATED=1 并写入 flash。')) return;
+		setQuickBusy(true);
+		setQuickUi({ percent: 'indeterminate', text: '标定中…' });
+		store.log('warn', '开始标定（action.calibrate）');
+		try {
+			const result = await runCalibration(device, {
+				onProgress: (text) => setQuickUi({ percent: 'indeterminate', text }),
+			});
+			if (result.ok) {
+				setQuickUi({ percent: 100, text: result.message, kind: 'ok' });
+				store.log('info', result.message);
+				toast(result.message, 'ok', 9000);
+			} else {
+				setQuickUi({ percent: 100, text: result.message, kind: 'err' });
+				store.log('warn', '标定失败：' + result.message);
+				toast('标定失败：' + result.message, 'err', 12000);
+			}
+			await reloadRowsByName(['config.pre_calibrated', 'system.prefs_sequence', 'config.r_phase', 'config.l_d', 'config.l_q', 'config.kt']);
+		} catch (error) {
+			setQuickUi({ percent: 100, text: error.message, kind: 'err' });
+			toast('标定失败：' + error.message, 'err', 12000);
+		} finally {
+			setQuickBusy(false);
+		}
+	}
+
+	async function saveFlash() {
+		if (!device) { toast('先选择节点', 'err'); return; }
+		if (quickBusy) { toast('上一个动作还没结束', ''); return; }
+		setQuickBusy(true);
+		setQuickUi({ percent: 'indeterminate', text: '保存中…' });
+		store.log('warn', '保存到 flash（action.save）');
+		try {
+			const result = await runSaveFlash(device, {
+				onProgress: (text) => setQuickUi({ percent: 'indeterminate', text }),
+			});
+			setQuickUi({ percent: 100, text: result.message, kind: result.ok ? 'ok' : 'err' });
+			if (result.ok) {
+				store.log('info', result.message);
+				toast(result.message, 'ok', 7000);
+			} else {
+				store.log('warn', '保存失败：' + result.message);
+				toast('保存失败：' + result.message, 'err', 10000);
+			}
+			await reloadRowsByName(['system.prefs_sequence', 'system.save_status']);
+		} catch (error) {
+			setQuickUi({ percent: 100, text: error.message, kind: 'err' });
+			toast('保存失败：' + error.message, 'err', 10000);
+		} finally {
+			setQuickBusy(false);
+		}
+	}
+
+	async function rebootDevice() {
+		if (!device) { toast('先选择节点', 'err'); return; }
+		if (quickBusy) { toast('上一个动作还没结束', ''); return; }
+		if (!window.confirm('让设备重启（action.reboot）？\n\n'
+			+ '运行中会立刻停机；未保存的参数改动会丢失。重启后会自动重连。')) return;
+		setQuickBusy(true);
+		setQuickUi({ percent: 'indeterminate', text: '正在重启设备…' });
+		store.log('warn', '重启设备（action.reboot）');
+		try {
+			// 设备是"先回应答再复位"，但复位很快，应答可能赶不上 —— 超时也算发出去了
+			await device.call('action.reboot').catch((error) => {
+				store.log('warn', '重启应答没收到（设备可能已在复位）：' + error.message);
+			});
+			const demo = store.state.mode === 'demo';
+			if (demo) {
+				setQuickUi({ percent: 100, text: '演示设备已复位', kind: 'ok' });
+				toast('演示设备已复位', 'ok');
+				await reloadRowsByName(['telemetry.mode', 'system.prefs_sequence']);
+				return;
+			}
+			setQuickUi({ percent: 'indeterminate', text: '等待设备启动并重连…' });
+			await new Promise((resolve) => setTimeout(resolve, 2500));
+			if (typeof ctx.reconnect === 'function') {
+				await ctx.reconnect();
+				setQuickUi({ percent: 100, text: '已重连（重新扫描总线）', kind: 'ok' });
+			} else {
+				setQuickUi({ percent: 100, text: '请手动点「连接」', kind: '' });
+			}
+		} catch (error) {
+			setQuickUi({ percent: 100, text: error.message, kind: 'err' });
+			toast('重启失败：' + error.message, 'err', 10000);
+		} finally {
+			setQuickBusy(false);
+		}
+	}
 
 	function applyFilter() {
 		const onlyWritable = chkWritable.checked;

@@ -49,6 +49,8 @@ button.tiny:hover { color: var(--fg); }
 
 input[type="number"], input[type="text"] { width: 7em; }
 input:focus, select:focus { outline: 1px solid var(--accent); }
+/* 目标/限幅输入框改了但还没提交（回车或失焦才生效） */
+input.pending { border-color: var(--warn); background: #2a2213; }
 
 .topbar {
 	display: flex;
@@ -263,8 +265,65 @@ pre.log, #log {
 .toast.err { border-color: var(--err); }
 .toast.ok { border-color: var(--ok); }
 
+/* 连接等待遮罩：点「连接」到节点信息显示完（打开串口 / 扫描 / 描述符 / 设备信息）
+   有几秒，用这个挡住误操作并说明在等什么。 */
+.busy {
+	position: fixed;
+	inset: 0;
+	z-index: 150;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: rgba(8, 10, 13, .7);
+}
+.busy[hidden] { display: none; }
+.busy-card {
+	min-width: 280px;
+	max-width: 440px;
+	padding: 20px 24px;
+	background: var(--bg2);
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	text-align: center;
+}
+.busy-spinner {
+	width: 26px;
+	height: 26px;
+	margin: 0 auto 14px;
+	border: 3px solid var(--line);
+	border-top-color: var(--accent);
+	border-radius: 50%;
+	animation: busy-spin .8s linear infinite;
+}
+@keyframes busy-spin { to { transform: rotate(360deg); } }
+.busy-title { margin-bottom: 6px; }
+.busy-card .hint { font-size: 12px; }
+
 .ota-progress { height: 6px; background: var(--bg3); border-radius: 3px; overflow: hidden; margin: 8px 0; }
 .ota-progress > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+/* 不定长进度（标定/保存/重启这类没有百分比的阶段）：来回滑动 */
+.ota-progress > i.indeterminate { animation: indet-slide 1.2s ease-in-out infinite; }
+@keyframes indet-slide {
+	0% { margin-left: -35%; }
+	100% { margin-left: 100%; }
+}
+
+/* 参数页顶部的常用动作条（校准 / 保存到 flash / 重启） */
+.quickbar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	margin-bottom: 8px;
+	padding: 8px 10px;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: var(--bg2);
+}
+.quickbar .ota-progress { flex: 1 1 140px; min-width: 80px; margin: 0; }
+.quickbar .state { font-size: 12px; color: var(--dim); }
+.quickbar .state.ok { color: var(--ok); }
+.quickbar .state.err { color: var(--err); }
 
 table.diff { width: 100%; border-collapse: collapse; font-size: 12px; }
 table.diff th, table.diff td { text-align: left; padding: 3px 6px; border-top: 1px solid var(--line); }

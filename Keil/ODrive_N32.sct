@@ -14,10 +14,17 @@ LR_IROM1 0x08008000 0x00074000  {    ; load region size_region
    .ANY (+RO)
    .ANY (+XO)
   }
-  RW_IRAM1 0x20000000 0x00023FF0  {  ; RW data
+  RW_IRAM1 0x20000000 0x00023000  {  ; RW data (+ the startup file's STACK/HEAP)
    .ANY (+RW +ZI)
   }
-  RW_IRAM2 0x20023FF0 UNINIT 0x00000010  {
+  ; 0x20023000..0x20023FEF (0xFF0 bytes) is intentionally NOT covered by any
+  ; region: the OpenBootloader runs on every reset and its stack descends to
+  ; just below 0x20023FF0, wiping that band (measured 2026-12-09:
+  ; 0x20023F60..0x20023FEF came back full of stack leftovers).  Keep RW_IRAM1
+  ; ending at 0x20023000 - growing it to 0x20023FF0 would not overlap RW_IRAM3,
+  ; so the linker would NOT catch it, and ZI/stack would be silently corrupted
+  ; on every boot.
+  RW_IRAM3 0x20023FF0 UNINIT 0x00000010  {  ; _reboot_cookie, polled by the bootloader
    .ANY (.bss.NO_INIT)
   }
 }

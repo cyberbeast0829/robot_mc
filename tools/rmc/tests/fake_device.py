@@ -32,7 +32,12 @@ PARAMS = {
     13: ("config.b", "bool", "rw", True),
     14: ("config.wo", "float", "w", 0.0),
     15: ("telemetry.t", "float", "r", 1.25),
+    16: ("system.prefs_loaded", "bool", "r", True),
+    17: ("system.prefs_sequence", "uint32", "r", 5),
+    19: ("telemetry.gate_drive", "bool", "r", False),
     20: ("action.save", "function", "rw", None),
+    21: ("action.reset_config", "function", "rw", None),
+    22: ("action.erase_config", "function", "rw", None),
     30: ("system.serial_number", "uint64", "r", 0x0123456789ABCDEF),
     31: ("system.fw_version_major", "uint8", "r", 1),
     32: ("system.fw_version_minor", "uint8", "r", 2),
@@ -74,11 +79,14 @@ def _clamp(ep, value):
 class FakeDevice:
     """照 can_cyberbeast.c 的行为回答 SDO / 描述符请求。"""
 
-    def __init__(self, bus, fd, params=PARAMS, node_id=NODE, serial_number=None):
+    def __init__(self, bus, fd, params=PARAMS, node_id=NODE, serial_number=None,
+                 no_write_ack=False):
         self.bus = bus
         self.fd = fd
         self.node_id = node_id
         self.params = params
+        # 旧固件（2026-12-12 之前）的 PARAM_WRITE ACK 帧是坏的：用它复现"写没有应答"
+        self.no_write_ack = no_write_ack
         self.values = {ep: value for ep, (_n, _t, _a, value) in params.items()}
         if serial_number is not None and 30 in self.values:
             self.values[30] = serial_number
@@ -157,7 +165,7 @@ class FakeDevice:
             req_len = 4                    # Classic：ReqLen 钳到 4
 
         if self.params[ep][1] == "function":
-            self.actions.append(self.params[ep][0].split(".", 1)[-1])
+            self._apply_action(self.params[ep][0].split(".", 1)[-1])
 
         value = self._encode(ep)
         rsp = bytearray(data[:3])          # flags / ep_hi / ep_lo
@@ -170,6 +178,12 @@ class FakeDevice:
             if offset + n < len(value):
                 rsp[0] |= CB_READ_MORE
         self._send(CB_MSG_PARAM_READ, src, seq, bytes(rsp))
+
+    def _apply_action(self, action):
+        """模拟 action.reset_config / action.erase_config 对 flash 状态的影响。"""
+        self.actions.append(action)
+        by_id = {ep: {"name": info[0]} for ep, info in self.params.items()}
+        _apply_action_to_values(self.values, by_id, action)
 
     def _commit(self, ep, payload):
         type_name = self.params[ep][1]
@@ -211,6 +225,8 @@ class FakeDevice:
             self._commit(ep, data[4:4 + total])
 
         # ACK：固件的 seq 恒为 0，也不带成败位
+        if self.no_write_ack:
+            return
         self._send(CB_MSG_PARAM_WRITE, src, 0,
                    bytes([flags & 0x7F, data[1], data[2], 0, 0, 0, 0, 0]))
 
@@ -235,6 +251,25 @@ class FakeDevice:
         self._send(CB_MSG_JSON_DESC_DATA, self._desc_master, 0, bytes(data))
         self._desc_offset += len(chunk)
         return True
+
+
+def _apply_action_to_values(values, by_id, action):
+    """action.reset_config / action.erase_config 对持久化状态的模拟。"""
+    ids = {entry["name"]: ep for ep, entry in by_id.items()}
+    if action == "erase_config":
+        for name, value in (("system.prefs_loaded", False),
+                            ("system.prefs_sequence", 0),
+                            ("config.pre_calibrated", False)):
+            if name in ids:
+                values[ids[name]] = value
+    elif action == "reset_config":
+        if "system.prefs_loaded" in ids:
+            values[ids["system.prefs_loaded"]] = True
+        if "system.prefs_sequence" in ids:
+            values[ids["system.prefs_sequence"]] = \
+                int(values[ids["system.prefs_sequence"]]) + 1
+        if "config.pre_calibrated" in ids:
+            values[ids["config.pre_calibrated"]] = False
 
 
 class MemoryLink:
@@ -285,7 +320,9 @@ class MemoryLink:
         return encode_value(ep, value) if read_back else b""
 
     def call_action(self, ep_id, via_read=False):
-        self.calls.append((self.by_id[ep_id]["name"], via_read))
+        name = self.by_id[ep_id]["name"]
+        self.calls.append((name, via_read))
+        _apply_action_to_values(self.values, self.by_id, name.split(".", 1)[-1])
 
     def close(self):
         pass

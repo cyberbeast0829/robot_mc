@@ -118,6 +118,8 @@ class UsbTransport:
             raise EpError("找不到 USB 设备 %04x:%04x（检查 USB 连接、VID/PID 和 WinUSB 驱动）"
                           % (vid, pid))
         self.dev = dev
+        self.vid = vid
+        self.pid = pid
         self.interface = interface
         self.ep_out = ep_out
         self.ep_in = ep_in

@@ -15,7 +15,7 @@ const PARAMS = [
 ];
 
 test('输入整形规则：每种控制模式只接受配套的编号', () => {
-	assert.deepEqual(INPUT_MODE_RULES.csp.allow, [1, 3, 5]);
+	assert.deepEqual(INPUT_MODE_RULES.csp.allow, [1, 3, 5, 10]);
 	assert.deepEqual(INPUT_MODE_RULES.csv.allow, [1, 2]);
 	assert.deepEqual(INPUT_MODE_RULES.torque.allow, [1, 6]);
 	assert.deepEqual(INPUT_MODE_RULES.current.allow, [1, 6]);
@@ -23,7 +23,9 @@ test('输入整形规则：每种控制模式只接受配套的编号', () => {
 	// CSV + 位置滤波(3) → 自动改 2
 	assert.deepEqual(pickInputMode('csv', 3), { value: 2, changed: true, allow: [1, 2] });
 	// CSP + 速度斜坡(2) → 自动改 3
-	assert.deepEqual(pickInputMode('csp', 2), { value: 3, changed: true, allow: [1, 3, 5] });
+	assert.deepEqual(pickInputMode('csp', 2), { value: 3, changed: true, allow: [1, 3, 5, 10] });
+	// CSP + S 曲线(10) → 保持 10
+	assert.deepEqual(pickInputMode('csp', 10), { value: 10, changed: false, allow: [1, 3, 5, 10] });
 	// 转矩 + 直线(1) → 保持 1（1 是公共的"直通"）
 	assert.deepEqual(pickInputMode('torque', 1), { value: 1, changed: false, allow: [1, 6] });
 	// 电流 + 梯形轨迹(5) → 自动改 6

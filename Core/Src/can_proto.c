@@ -19,10 +19,16 @@ static uint32_t can_tick_25us;
 
 void can_proto_init(void)
 {
-    if (can_active_prot() == CAN_PROT_CYBERBEAST) {
+    switch (can_active_prot()) {
+    case CAN_PROT_CANOPEN:
+        can_active_table = &can_proto_canopen;
+        break;
+    case CAN_PROT_CYBERBEAST:
         can_active_table = &can_proto_cyberbeast;
-    } else {
+        break;
+    default:
         can_active_table = &can_proto_legacy;
+        break;
     }
 
     can_tick_25us = 0;
@@ -46,6 +52,9 @@ bool can_proto_is_broadcast(const can_frame_t *f)
 
 void can_proto_tick(void)
 {
+    /* 每个控制周期都跑（协议自己决定要不要干活）；CANopen 用它重置发送预算 */
+    if (can_active_table->tick_25us) { can_active_table->tick_25us(); }
+
     /* 控制中断是精确的 25 us，40 次就是 1 ms */
     if (++can_tick_25us >= 40u) {
         can_tick_25us = 0;

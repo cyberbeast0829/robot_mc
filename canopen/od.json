@@ -1,0 +1,1923 @@
+{
+ "_comment": "CANopen object dictionary - single source of truth. Run `make canopen` after editing (regenerates Core/Inc/OD.h, Core/Src/OD.c and canopen/robot_mc.eds). Storage: default = variable in OD_RAM, \"ref\" = points at an existing firmware macro/variable, \"io\" = application callback (OD_ext_Hxxxx, see canopen_app.c).",
+ "device": {
+  "name": "robot_mc",
+  "vendor_name": "CyberBeast",
+  "product_name": "robot_mc FOC servo drive",
+  "description": "robot_mc FOC drive, CiA 301/402. Fixed units: 0x608F = position units per output-shaft rev (CANOPEN_POS_UNITS, default 65536), 0x6091 = 1:1 read-only. Factor group 0x6093/6094/6095/6096/6097 is not supported.",
+  "eds_version": "1.0.0",
+  "eds_date": "2026-12-17",
+  "eds_creation_date": "2026-08-12",
+  "vendor_id": 0,
+  "product_code": 473,
+  "revision": 1
+ },
+ "objects": [
+  {
+   "index": 4096,
+   "sub": 0,
+   "name": "device_type",
+   "type": "uint32",
+   "access": "ro",
+   "default": "0x00020192"
+  },
+  {
+   "index": 4097,
+   "sub": 0,
+   "name": "error_register",
+   "type": "uint8",
+   "access": "ro",
+   "pdo": "tpdo"
+  },
+  {
+   "index": 4099,
+   "sub": 0,
+   "name": "error_field",
+   "type": "uint32",
+   "access": "ro",
+   "count": 16
+  },
+  {
+   "index": 4101,
+   "sub": 0,
+   "name": "cob_id_sync",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x00000080"
+  },
+  {
+   "index": 4102,
+   "sub": 0,
+   "name": "comm_cycle_period",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 4103,
+   "sub": 0,
+   "name": "sync_window_length",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 4104,
+   "sub": 0,
+   "name": "manufacturer_device_name",
+   "type": "string",
+   "len": 32,
+   "access": "ro",
+   "default": "\"robot_mc\""
+  },
+  {
+   "index": 4105,
+   "sub": 0,
+   "name": "manufacturer_hw_version",
+   "type": "string",
+   "len": 16,
+   "access": "ro",
+   "default": "\"1.0\""
+  },
+  {
+   "index": 4106,
+   "sub": 0,
+   "name": "manufacturer_sw_version",
+   "type": "string",
+   "len": 16,
+   "access": "ro",
+   "default": "\"@FW_VERSION@\""
+  },
+  {
+   "index": 4112,
+   "sub": 1,
+   "name": "save_all_parameters",
+   "type": "uint32",
+   "access": "rw",
+   "io": true,
+   "default": "1"
+  },
+  {
+   "index": 4112,
+   "sub": 2,
+   "name": "save_communication_parameters",
+   "type": "uint32",
+   "access": "rw",
+   "default": "1"
+  },
+  {
+   "index": 4112,
+   "sub": 3,
+   "name": "save_application_parameters",
+   "type": "uint32",
+   "access": "rw",
+   "default": "1"
+  },
+  {
+   "index": 4112,
+   "sub": 4,
+   "name": "save_manufacturer_parameters",
+   "type": "uint32",
+   "access": "rw",
+   "default": "1"
+  },
+  {
+   "index": 4113,
+   "sub": 1,
+   "name": "restore_all_default_parameters",
+   "type": "uint32",
+   "access": "rw",
+   "io": true,
+   "default": "1"
+  },
+  {
+   "index": 4113,
+   "sub": 2,
+   "name": "restore_communication_parameters",
+   "type": "uint32",
+   "access": "rw",
+   "default": "1"
+  },
+  {
+   "index": 4113,
+   "sub": 3,
+   "name": "restore_application_parameters",
+   "type": "uint32",
+   "access": "rw",
+   "default": "1"
+  },
+  {
+   "index": 4113,
+   "sub": 4,
+   "name": "restore_manufacturer_parameters",
+   "type": "uint32",
+   "access": "rw",
+   "default": "1"
+  },
+  {
+   "index": 4116,
+   "sub": 0,
+   "name": "cob_id_emcy",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x00000080",
+   "eds_default": "$NODEID+0x80"
+  },
+  {
+   "index": 4119,
+   "sub": 0,
+   "name": "producer_hb_time",
+   "type": "uint16",
+   "access": "rw",
+   "default": "500"
+  },
+  {
+   "index": 4120,
+   "sub": 1,
+   "name": "vendor_id",
+   "type": "uint32",
+   "access": "ro",
+   "default": "0"
+  },
+  {
+   "index": 4120,
+   "sub": 2,
+   "name": "product_code",
+   "type": "uint32",
+   "access": "ro",
+   "default": "473"
+  },
+  {
+   "index": 4120,
+   "sub": 3,
+   "name": "revision_number",
+   "type": "uint32",
+   "access": "ro",
+   "default": "@DEVICE_REVISION@"
+  },
+  {
+   "index": 4120,
+   "sub": 4,
+   "name": "serial_number",
+   "type": "uint32",
+   "access": "ro",
+   "default": "0"
+  },
+  {
+   "index": 4121,
+   "sub": 0,
+   "name": "sync_counter_overflow",
+   "type": "uint8",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 4608,
+   "sub": 1,
+   "name": "cob_id_client_to_server",
+   "type": "uint32",
+   "access": "ro",
+   "default": "0x00000600",
+   "eds_default": "$NODEID+0x600"
+  },
+  {
+   "index": 4608,
+   "sub": 2,
+   "name": "cob_id_server_to_client",
+   "type": "uint32",
+   "access": "ro",
+   "default": "0x00000580",
+   "eds_default": "$NODEID+0x580"
+  },
+  {
+   "index": 5120,
+   "sub": 1,
+   "name": "cob_id_used_by_rpdo",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x00000200",
+   "eds_default": "$NODEID+0x200"
+  },
+  {
+   "index": 5120,
+   "sub": 2,
+   "name": "transmission_type",
+   "type": "uint8",
+   "access": "rw",
+   "default": "1"
+  },
+  {
+   "index": 5120,
+   "sub": 5,
+   "name": "event_timer",
+   "type": "uint16",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5121,
+   "sub": 1,
+   "name": "cob_id_used_by_rpdo",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x00000300",
+   "eds_default": "$NODEID+0x300"
+  },
+  {
+   "index": 5121,
+   "sub": 2,
+   "name": "transmission_type",
+   "type": "uint8",
+   "access": "rw",
+   "default": "1"
+  },
+  {
+   "index": 5121,
+   "sub": 5,
+   "name": "event_timer",
+   "type": "uint16",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5122,
+   "sub": 1,
+   "name": "cob_id_used_by_rpdo",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x00000400",
+   "eds_default": "$NODEID+0x400"
+  },
+  {
+   "index": 5122,
+   "sub": 2,
+   "name": "transmission_type",
+   "type": "uint8",
+   "access": "rw",
+   "default": "1"
+  },
+  {
+   "index": 5122,
+   "sub": 5,
+   "name": "event_timer",
+   "type": "uint16",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5123,
+   "sub": 1,
+   "name": "cob_id_used_by_rpdo",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x00000500",
+   "eds_default": "$NODEID+0x500"
+  },
+  {
+   "index": 5123,
+   "sub": 2,
+   "name": "transmission_type",
+   "type": "uint8",
+   "access": "rw",
+   "default": "1"
+  },
+  {
+   "index": 5123,
+   "sub": 5,
+   "name": "event_timer",
+   "type": "uint16",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5632,
+   "sub": 1,
+   "name": "object1",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x60400010"
+  },
+  {
+   "index": 5632,
+   "sub": 2,
+   "name": "object2",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x60600008"
+  },
+  {
+   "index": 5632,
+   "sub": 3,
+   "name": "object3",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x607A0020"
+  },
+  {
+   "index": 5632,
+   "sub": 4,
+   "name": "object4",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5632,
+   "sub": 5,
+   "name": "object5",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5632,
+   "sub": 6,
+   "name": "object6",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5632,
+   "sub": 7,
+   "name": "object7",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5632,
+   "sub": 8,
+   "name": "object8",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5633,
+   "sub": 1,
+   "name": "object1",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x60400010"
+  },
+  {
+   "index": 5633,
+   "sub": 2,
+   "name": "object2",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x60600008"
+  },
+  {
+   "index": 5633,
+   "sub": 3,
+   "name": "object3",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x60FF0020"
+  },
+  {
+   "index": 5633,
+   "sub": 4,
+   "name": "object4",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5633,
+   "sub": 5,
+   "name": "object5",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5633,
+   "sub": 6,
+   "name": "object6",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5633,
+   "sub": 7,
+   "name": "object7",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5633,
+   "sub": 8,
+   "name": "object8",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5634,
+   "sub": 1,
+   "name": "object1",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x60400010"
+  },
+  {
+   "index": 5634,
+   "sub": 2,
+   "name": "object2",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x60600008"
+  },
+  {
+   "index": 5634,
+   "sub": 3,
+   "name": "object3",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x60710010"
+  },
+  {
+   "index": 5634,
+   "sub": 4,
+   "name": "object4",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5634,
+   "sub": 5,
+   "name": "object5",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5634,
+   "sub": 6,
+   "name": "object6",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5634,
+   "sub": 7,
+   "name": "object7",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5634,
+   "sub": 8,
+   "name": "object8",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5635,
+   "sub": 1,
+   "name": "object1",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x60400010"
+  },
+  {
+   "index": 5635,
+   "sub": 2,
+   "name": "object2",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x60600008"
+  },
+  {
+   "index": 5635,
+   "sub": 3,
+   "name": "object3",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5635,
+   "sub": 4,
+   "name": "object4",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5635,
+   "sub": 5,
+   "name": "object5",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5635,
+   "sub": 6,
+   "name": "object6",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5635,
+   "sub": 7,
+   "name": "object7",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5635,
+   "sub": 8,
+   "name": "object8",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6144,
+   "sub": 1,
+   "name": "cob_id_used_by_tpdo",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x00000180",
+   "eds_default": "$NODEID+0x180"
+  },
+  {
+   "index": 6144,
+   "sub": 2,
+   "name": "transmission_type",
+   "type": "uint8",
+   "access": "rw",
+   "default": "1"
+  },
+  {
+   "index": 6144,
+   "sub": 3,
+   "name": "inhibit_time",
+   "type": "uint16",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6144,
+   "sub": 5,
+   "name": "event_timer",
+   "type": "uint16",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6144,
+   "sub": 6,
+   "name": "sync_start_value",
+   "type": "uint8",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6145,
+   "sub": 1,
+   "name": "cob_id_used_by_tpdo",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x00000280",
+   "eds_default": "$NODEID+0x280"
+  },
+  {
+   "index": 6145,
+   "sub": 2,
+   "name": "transmission_type",
+   "type": "uint8",
+   "access": "rw",
+   "default": "1"
+  },
+  {
+   "index": 6145,
+   "sub": 3,
+   "name": "inhibit_time",
+   "type": "uint16",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6145,
+   "sub": 5,
+   "name": "event_timer",
+   "type": "uint16",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6145,
+   "sub": 6,
+   "name": "sync_start_value",
+   "type": "uint8",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6146,
+   "sub": 1,
+   "name": "cob_id_used_by_tpdo",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x00000380",
+   "eds_default": "$NODEID+0x380"
+  },
+  {
+   "index": 6146,
+   "sub": 2,
+   "name": "transmission_type",
+   "type": "uint8",
+   "access": "rw",
+   "default": "255"
+  },
+  {
+   "index": 6146,
+   "sub": 3,
+   "name": "inhibit_time",
+   "type": "uint16",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6146,
+   "sub": 5,
+   "name": "event_timer",
+   "type": "uint16",
+   "access": "rw",
+   "default": "100"
+  },
+  {
+   "index": 6146,
+   "sub": 6,
+   "name": "sync_start_value",
+   "type": "uint8",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6147,
+   "sub": 1,
+   "name": "cob_id_used_by_tpdo",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x80000480",
+   "eds_default": "$NODEID+0x80000480"
+  },
+  {
+   "index": 6147,
+   "sub": 2,
+   "name": "transmission_type",
+   "type": "uint8",
+   "access": "rw",
+   "default": "255"
+  },
+  {
+   "index": 6147,
+   "sub": 3,
+   "name": "inhibit_time",
+   "type": "uint16",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6147,
+   "sub": 5,
+   "name": "event_timer",
+   "type": "uint16",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6147,
+   "sub": 6,
+   "name": "sync_start_value",
+   "type": "uint8",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6656,
+   "sub": 1,
+   "name": "object1",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x60410010"
+  },
+  {
+   "index": 6656,
+   "sub": 2,
+   "name": "object2",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x60610008"
+  },
+  {
+   "index": 6656,
+   "sub": 3,
+   "name": "object3",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x60640020"
+  },
+  {
+   "index": 6656,
+   "sub": 4,
+   "name": "object4",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6656,
+   "sub": 5,
+   "name": "object5",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6656,
+   "sub": 6,
+   "name": "object6",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6656,
+   "sub": 7,
+   "name": "object7",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6656,
+   "sub": 8,
+   "name": "object8",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6657,
+   "sub": 1,
+   "name": "object1",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x60410010"
+  },
+  {
+   "index": 6657,
+   "sub": 2,
+   "name": "object2",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x606C0020"
+  },
+  {
+   "index": 6657,
+   "sub": 3,
+   "name": "object3",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x60770010"
+  },
+  {
+   "index": 6657,
+   "sub": 4,
+   "name": "object4",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6657,
+   "sub": 5,
+   "name": "object5",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6657,
+   "sub": 6,
+   "name": "object6",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6657,
+   "sub": 7,
+   "name": "object7",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6657,
+   "sub": 8,
+   "name": "object8",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6658,
+   "sub": 1,
+   "name": "object1",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x603F0010"
+  },
+  {
+   "index": 6658,
+   "sub": 2,
+   "name": "object2",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x10010008"
+  },
+  {
+   "index": 6658,
+   "sub": 3,
+   "name": "object3",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x60610008"
+  },
+  {
+   "index": 6658,
+   "sub": 4,
+   "name": "object4",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6658,
+   "sub": 5,
+   "name": "object5",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6658,
+   "sub": 6,
+   "name": "object6",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6658,
+   "sub": 7,
+   "name": "object7",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6658,
+   "sub": 8,
+   "name": "object8",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6659,
+   "sub": 1,
+   "name": "object1",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6659,
+   "sub": 2,
+   "name": "object2",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6659,
+   "sub": 3,
+   "name": "object3",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6659,
+   "sub": 4,
+   "name": "object4",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6659,
+   "sub": 5,
+   "name": "object5",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6659,
+   "sub": 6,
+   "name": "object6",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6659,
+   "sub": 7,
+   "name": "object7",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 6659,
+   "sub": 8,
+   "name": "object8",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 8192,
+   "sub": 1,
+   "name": "pole_pairs",
+   "type": "real32",
+   "access": "ro",
+   "ref": "PPAIRS"
+  },
+  {
+   "index": 8192,
+   "sub": 2,
+   "name": "torque_constant",
+   "type": "real32",
+   "access": "ro",
+   "ref": "KT"
+  },
+  {
+   "index": 8192,
+   "sub": 3,
+   "name": "phase_resistance",
+   "type": "real32",
+   "access": "ro",
+   "ref": "R_PHASE"
+  },
+  {
+   "index": 8192,
+   "sub": 4,
+   "name": "phase_inductance",
+   "type": "real32",
+   "access": "ro",
+   "ref": "L_Q",
+   "note": "Phase inductance reported as the q-axis inductance L_Q. L_D is not exposed by this object."
+  },
+  {
+   "index": 8192,
+   "sub": 5,
+   "name": "prefs_loaded",
+   "type": "uint32",
+   "access": "ro",
+   "ref": "prefs.loaded"
+  },
+  {
+   "index": 8192,
+   "sub": 6,
+   "name": "prefs_sequence",
+   "type": "uint32",
+   "access": "ro",
+   "ref": "prefs.sequence"
+  },
+  {
+   "index": 8192,
+   "sub": 7,
+   "name": "pre_calibrated",
+   "type": "uint8",
+   "access": "ro",
+   "ref": "PRE_CALIBRATED"
+  },
+  {
+   "index": 8192,
+   "sub": 8,
+   "name": "gear_ratio",
+   "type": "real32",
+   "access": "ro",
+   "ref": "GR"
+  },
+  {
+   "index": 8192,
+   "sub": 9,
+   "name": "max_phase_current",
+   "type": "real32",
+   "access": "ro",
+   "ref": "I_MAX"
+  },
+  {
+   "index": 8193,
+   "sub": 1,
+   "name": "e_zero",
+   "object_name": "encoder_calibration",
+   "type": "int32",
+   "access": "ro",
+   "ref": "E_ZERO",
+   "default": "0",
+   "note": "Electrical zero (encoder count) measured by calibration."
+  },
+  {
+   "index": 8193,
+   "sub": 2,
+   "name": "m_zero",
+   "type": "int32",
+   "access": "ro",
+   "ref": "M_ZERO",
+   "default": "0",
+   "note": "Mechanical zero (encoder count)."
+  },
+  {
+   "index": 8193,
+   "sub": 3,
+   "name": "phase_order",
+   "type": "int32",
+   "access": "ro",
+   "ref": "PHASE_ORDER",
+   "default": "0",
+   "note": "Calibrated phase order (0 = normal, 1 = swapped)."
+  },
+  {
+   "index": 8200,
+   "sub": 1,
+   "name": "current_loop_bw",
+   "object_name": "control_loop_gains",
+   "type": "real32",
+   "access": "rw",
+   "ref": "I_BW",
+   "default": "2000",
+   "note": "Current loop bandwidth (Hz), clamped to 100..4000 on SDO write; k/ki are then derived from the calibrated R/L."
+  },
+  {
+   "index": 8200,
+   "sub": 2,
+   "name": "current_loop_k_d",
+   "type": "real32",
+   "access": "ro",
+   "default": "0",
+   "note": "Read-only d-axis current loop P gain (command V/A), derived from current_loop_bw and L_D."
+  },
+  {
+   "index": 8200,
+   "sub": 3,
+   "name": "current_loop_k_q",
+   "type": "real32",
+   "access": "ro",
+   "default": "0",
+   "note": "Read-only q-axis current loop P gain (command V/A), derived from current_loop_bw and L_Q."
+  },
+  {
+   "index": 8200,
+   "sub": 4,
+   "name": "current_loop_ki_d",
+   "type": "real32",
+   "access": "ro",
+   "default": "0",
+   "note": "Read-only d-axis current loop integral zero (per control period), 1-exp(-R_PHASE*DT/L_D)."
+  },
+  {
+   "index": 8200,
+   "sub": 5,
+   "name": "current_loop_ki_q",
+   "type": "real32",
+   "access": "ro",
+   "default": "0",
+   "note": "Read-only q-axis current loop integral zero (per control period), 1-exp(-R_PHASE*DT/L_Q)."
+  },
+  {
+   "index": 8200,
+   "sub": 6,
+   "name": "velocity_loop_kp",
+   "type": "real32",
+   "access": "rw",
+   "ref": "VEL_GAIN"
+  },
+  {
+   "index": 8200,
+   "sub": 7,
+   "name": "velocity_loop_ki",
+   "type": "real32",
+   "access": "rw",
+   "ref": "VEL_INTEGRATOR_GAIN"
+  },
+  {
+   "index": 8200,
+   "sub": 8,
+   "name": "position_loop_kp",
+   "type": "real32",
+   "access": "rw",
+   "ref": "POS_GAIN"
+  },
+  {
+   "index": 8202,
+   "sub": 1,
+   "name": "fet_temp_lo",
+   "type": "real32",
+   "access": "ro",
+   "ref": "FET_TEMP_LO"
+  },
+  {
+   "index": 8202,
+   "sub": 2,
+   "name": "fet_temp_hi",
+   "type": "real32",
+   "access": "ro",
+   "ref": "FET_TEMP_HI"
+  },
+  {
+   "index": 8202,
+   "sub": 3,
+   "name": "mot_temp_lo",
+   "type": "real32",
+   "access": "ro",
+   "ref": "MOT_TEMP_LO"
+  },
+  {
+   "index": 8202,
+   "sub": 4,
+   "name": "mot_temp_hi",
+   "type": "real32",
+   "access": "ro",
+   "ref": "MOT_TEMP_HI"
+  },
+  {
+   "index": 8202,
+   "sub": 5,
+   "name": "vbus_ov_trip",
+   "type": "real32",
+   "access": "ro",
+   "ref": "VBUS_OV_TRIP"
+  },
+  {
+   "index": 8202,
+   "sub": 6,
+   "name": "vbus_uv_trip",
+   "type": "real32",
+   "access": "ro",
+   "ref": "VBUS_UV_TRIP"
+  },
+  {
+   "index": 8203,
+   "sub": 1,
+   "name": "mos_temperature",
+   "type": "int16",
+   "access": "ro",
+   "pdo": "tpdo"
+  },
+  {
+   "index": 8203,
+   "sub": 2,
+   "name": "motor_temperature",
+   "type": "int16",
+   "access": "ro",
+   "pdo": "tpdo"
+  },
+  {
+   "index": 8203,
+   "sub": 3,
+   "name": "bus_current",
+   "type": "int16",
+   "access": "ro",
+   "pdo": "tpdo"
+  },
+  {
+   "index": 8203,
+   "sub": 4,
+   "name": "bus_voltage",
+   "type": "uint32",
+   "access": "ro",
+   "pdo": "tpdo"
+  },
+  {
+   "index": 8204,
+   "sub": 1,
+   "name": "isr_total_max",
+   "type": "uint32",
+   "access": "ro",
+   "ref": "ISR_TIMING_OD(total_max)"
+  },
+  {
+   "index": 8204,
+   "sub": 2,
+   "name": "isr_seg_can_max",
+   "type": "uint32",
+   "access": "ro",
+   "ref": "ISR_TIMING_OD(seg_max[ISR_SEG_CAN])"
+  },
+  {
+   "index": 8204,
+   "sub": 3,
+   "name": "isr_seg_fsm_max",
+   "type": "uint32",
+   "access": "ro",
+   "ref": "ISR_TIMING_OD(seg_max[ISR_SEG_FSM])"
+  },
+  {
+   "index": 8204,
+   "sub": 4,
+   "name": "isr_seg_adc_max",
+   "type": "uint32",
+   "access": "ro",
+   "ref": "ISR_TIMING_OD(seg_max[ISR_SEG_ADC])"
+  },
+  {
+   "index": 8204,
+   "sub": 5,
+   "name": "isr_seg_enc_max",
+   "type": "uint32",
+   "access": "ro",
+   "ref": "ISR_TIMING_OD(seg_max[ISR_SEG_ENC])"
+  },
+  {
+   "index": 8204,
+   "sub": 6,
+   "name": "isr_seg_faults_max",
+   "type": "uint32",
+   "access": "ro",
+   "ref": "ISR_TIMING_OD(seg_max[ISR_SEG_FAULTS])"
+  },
+  {
+   "index": 8204,
+   "sub": 7,
+   "name": "isr_overrun",
+   "type": "uint32",
+   "access": "ro",
+   "ref": "ISR_TIMING_OD(overrun)"
+  },
+  {
+   "index": 8204,
+   "sub": 8,
+   "name": "isr_count",
+   "type": "uint32",
+   "access": "ro",
+   "ref": "ISR_TIMING_OD(n)"
+  },
+  {
+   "index": 8206,
+   "sub": 1,
+   "name": "node_id",
+   "type": "uint8",
+   "access": "ro"
+  },
+  {
+   "index": 8206,
+   "sub": 2,
+   "name": "baud_rate",
+   "type": "uint32",
+   "access": "ro"
+  },
+  {
+   "index": 8207,
+   "sub": 1,
+   "name": "can_tec",
+   "type": "uint8",
+   "access": "ro",
+   "ref": "can_diag_tec"
+  },
+  {
+   "index": 8207,
+   "sub": 2,
+   "name": "can_rec",
+   "type": "uint8",
+   "access": "ro",
+   "ref": "can_diag_rec"
+  },
+  {
+   "index": 8207,
+   "sub": 3,
+   "name": "can_lec",
+   "type": "uint8",
+   "access": "ro",
+   "ref": "can_diag_lec"
+  },
+  {
+   "index": 8207,
+   "sub": 4,
+   "name": "error_passive_events",
+   "type": "uint32",
+   "access": "ro",
+   "ref": "can_diag_ep_events"
+  },
+  {
+   "index": 8207,
+   "sub": 5,
+   "name": "tx_aborted",
+   "type": "uint32",
+   "access": "ro",
+   "ref": "can_diag_tx_aborted"
+  },
+  {
+   "index": 8208,
+   "sub": 0,
+   "name": "erase_config",
+   "type": "uint32",
+   "access": "rw",
+   "io": true,
+   "default": "0"
+  },
+  {
+   "index": 8209,
+   "sub": 0,
+   "name": "calibrate",
+   "type": "uint32",
+   "access": "rw",
+   "io": true,
+   "default": "0"
+  },
+  {
+   "index": 8210,
+   "sub": 1,
+   "name": "calibration_state",
+   "type": "uint8",
+   "access": "ro",
+   "ref": "cal_status_state"
+  },
+  {
+   "index": 8210,
+   "sub": 2,
+   "name": "done_ordering",
+   "type": "uint8",
+   "access": "ro",
+   "ref": "cal_status_done_ordering"
+  },
+  {
+   "index": 8210,
+   "sub": 3,
+   "name": "done_encoder",
+   "type": "uint8",
+   "access": "ro",
+   "ref": "cal_status_done_encoder"
+  },
+  {
+   "index": 8210,
+   "sub": 4,
+   "name": "done_rl",
+   "type": "uint8",
+   "access": "ro",
+   "ref": "cal_status_done_rl"
+  },
+  {
+   "index": 24639,
+   "sub": 0,
+   "name": "error_code",
+   "type": "uint16",
+   "access": "ro",
+   "pdo": "tpdo"
+  },
+  {
+   "index": 24640,
+   "sub": 0,
+   "name": "controlword",
+   "type": "uint16",
+   "access": "rw",
+   "pdo": "rpdo"
+  },
+  {
+   "index": 24641,
+   "sub": 0,
+   "name": "statusword",
+   "type": "uint16",
+   "access": "ro",
+   "pdo": "tpdo"
+  },
+  {
+   "index": 24666,
+   "sub": 0,
+   "name": "quick_stop_option_code",
+   "type": "int16",
+   "access": "rw",
+   "default": "2"
+  },
+  {
+   "index": 24667,
+   "sub": 0,
+   "name": "shutdown_option_code",
+   "type": "int16",
+   "access": "rw",
+   "default": "1"
+  },
+  {
+   "index": 24668,
+   "sub": 0,
+   "name": "disable_operation_option_code",
+   "type": "int16",
+   "access": "rw",
+   "default": "1"
+  },
+  {
+   "index": 24669,
+   "sub": 0,
+   "name": "halt_option_code",
+   "type": "int16",
+   "access": "rw",
+   "default": "1"
+  },
+  {
+   "index": 24670,
+   "sub": 0,
+   "name": "fault_reaction_option_code",
+   "type": "int16",
+   "access": "rw",
+   "default": "2"
+  },
+  {
+   "index": 24672,
+   "sub": 0,
+   "name": "modes_of_operation",
+   "type": "int8",
+   "access": "rw",
+   "pdo": "rpdo",
+   "default": "0"
+  },
+  {
+   "index": 24673,
+   "sub": 0,
+   "name": "modes_of_operation_display",
+   "type": "int8",
+   "access": "ro",
+   "pdo": "tpdo"
+  },
+  {
+   "index": 24674,
+   "sub": 0,
+   "name": "position_demand_value",
+   "type": "int32",
+   "access": "ro",
+   "pdo": "tpdo"
+  },
+  {
+   "index": 24676,
+   "sub": 0,
+   "name": "position_actual_value",
+   "type": "int32",
+   "access": "ro",
+   "pdo": "tpdo"
+  },
+  {
+   "index": 24677,
+   "sub": 0,
+   "name": "following_error_window",
+   "type": "uint32",
+   "access": "rw",
+   "default": "100"
+  },
+  {
+   "index": 24678,
+   "sub": 0,
+   "name": "following_error_timeout",
+   "type": "uint16",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 24679,
+   "sub": 0,
+   "name": "position_window",
+   "type": "uint32",
+   "access": "rw",
+   "default": "20"
+  },
+  {
+   "index": 24680,
+   "sub": 0,
+   "name": "position_window_time",
+   "type": "uint16",
+   "access": "rw",
+   "default": "10"
+  },
+  {
+   "index": 24683,
+   "sub": 0,
+   "name": "velocity_demand_value",
+   "type": "int32",
+   "access": "ro",
+   "pdo": "tpdo"
+  },
+  {
+   "index": 24684,
+   "sub": 0,
+   "name": "velocity_actual_value",
+   "type": "int32",
+   "access": "ro",
+   "pdo": "tpdo"
+  },
+  {
+   "index": 24685,
+   "sub": 0,
+   "name": "velocity_window",
+   "type": "uint16",
+   "access": "rw",
+   "default": "20"
+  },
+  {
+   "index": 24686,
+   "sub": 0,
+   "name": "velocity_window_time",
+   "type": "uint16",
+   "access": "rw",
+   "default": "10"
+  },
+  {
+   "index": 24689,
+   "sub": 0,
+   "name": "target_torque",
+   "type": "int16",
+   "access": "rw",
+   "pdo": "rpdo"
+  },
+  {
+   "index": 24690,
+   "sub": 0,
+   "name": "max_torque",
+   "type": "uint16",
+   "access": "rw",
+   "default": "1000"
+  },
+  {
+   "index": 24691,
+   "sub": 0,
+   "name": "max_current",
+   "type": "uint16",
+   "access": "rw",
+   "default": "1000"
+  },
+  {
+   "index": 24692,
+   "sub": 0,
+   "name": "torque_demand_value",
+   "type": "int16",
+   "access": "ro",
+   "pdo": "tpdo"
+  },
+  {
+   "index": 24693,
+   "sub": 0,
+   "name": "motor_rated_current",
+   "type": "uint32",
+   "access": "rw",
+   "default": "4000"
+  },
+  {
+   "index": 24694,
+   "sub": 0,
+   "name": "motor_rated_torque",
+   "type": "uint32",
+   "access": "rw",
+   "default": "3600"
+  },
+  {
+   "index": 24695,
+   "sub": 0,
+   "name": "torque_actual_value",
+   "type": "int16",
+   "access": "ro",
+   "pdo": "tpdo"
+  },
+  {
+   "index": 24696,
+   "sub": 0,
+   "name": "current_actual_value",
+   "type": "int16",
+   "access": "ro",
+   "pdo": "tpdo"
+  },
+  {
+   "index": 24697,
+   "sub": 0,
+   "name": "dc_link_circuit_voltage",
+   "type": "uint32",
+   "access": "ro",
+   "pdo": "tpdo"
+  },
+  {
+   "index": 24698,
+   "sub": 0,
+   "name": "target_position",
+   "type": "int32",
+   "access": "rw",
+   "pdo": "rpdo"
+  },
+  {
+   "index": 24700,
+   "sub": 0,
+   "name": "home_offset",
+   "type": "int32",
+   "access": "rw"
+  },
+  {
+   "index": 24701,
+   "sub": 1,
+   "name": "min_position_limit",
+   "type": "int32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 24701,
+   "sub": 2,
+   "name": "max_position_limit",
+   "type": "int32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 24702,
+   "sub": 0,
+   "name": "polarity",
+   "type": "uint8",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 24703,
+   "sub": 0,
+   "name": "max_profile_velocity",
+   "type": "uint32",
+   "access": "rw",
+   "default": "655360"
+  },
+  {
+   "index": 24704,
+   "sub": 0,
+   "name": "max_motor_speed",
+   "type": "uint32",
+   "access": "rw",
+   "default": "655360"
+  },
+  {
+   "index": 24705,
+   "sub": 0,
+   "name": "profile_velocity",
+   "type": "uint32",
+   "access": "rw",
+   "default": "655360"
+  },
+  {
+   "index": 24707,
+   "sub": 0,
+   "name": "profile_acceleration",
+   "type": "uint32",
+   "access": "rw",
+   "default": "6553600"
+  },
+  {
+   "index": 24708,
+   "sub": 0,
+   "name": "profile_deceleration",
+   "type": "uint32",
+   "access": "rw",
+   "default": "6553600"
+  },
+  {
+   "index": 24709,
+   "sub": 0,
+   "name": "quick_stop_deceleration",
+   "type": "uint32",
+   "access": "rw",
+   "default": "6553600"
+  },
+  {
+   "index": 24710,
+   "sub": 0,
+   "name": "motion_profile_type",
+   "type": "int16",
+   "access": "ro",
+   "default": "0"
+  },
+  {
+   "index": 24711,
+   "sub": 0,
+   "name": "torque_slope",
+   "type": "uint32",
+   "access": "rw",
+   "default": "1000"
+  },
+  {
+   "index": 24719,
+   "sub": 1,
+   "name": "encoder_increments",
+   "type": "uint32",
+   "access": "ro",
+   "default": "65536",
+   "note": "User units, not physical encoder counts: position units per output-shaft revolution, initialized from CANOPEN_POS_UNITS (default 65536) at CANopen startup."
+  },
+  {
+   "index": 24719,
+   "sub": 2,
+   "name": "motor_revolutions",
+   "type": "uint32",
+   "access": "ro",
+   "default": "1",
+   "note": "Fixed 1: the position unit is defined per output-shaft revolution."
+  },
+  {
+   "index": 24721,
+   "sub": 1,
+   "name": "gear_motor_revolutions",
+   "type": "uint32",
+   "access": "ro",
+   "default": "1",
+   "note": "Fixed 1:1 read-only; the gear ratio is folded into the position unit and is reported at 0x2000:08."
+  },
+  {
+   "index": 24721,
+   "sub": 2,
+   "name": "gear_shaft_revolutions",
+   "type": "uint32",
+   "access": "ro",
+   "default": "1",
+   "note": "Fixed 1:1 read-only; not used for scaling."
+  },
+  {
+   "index": 24728,
+   "sub": 0,
+   "name": "homing_method",
+   "type": "int8",
+   "access": "ro",
+   "default": "0"
+  },
+  {
+   "index": 24729,
+   "sub": 1,
+   "name": "switch_search_speed",
+   "type": "uint32",
+   "access": "rw",
+   "default": "65536"
+  },
+  {
+   "index": 24729,
+   "sub": 2,
+   "name": "zero_search_speed",
+   "type": "uint32",
+   "access": "rw",
+   "default": "6553"
+  },
+  {
+   "index": 24730,
+   "sub": 0,
+   "name": "homing_acceleration",
+   "type": "uint32",
+   "access": "rw",
+   "default": "655360"
+  },
+  {
+   "index": 24752,
+   "sub": 0,
+   "name": "position_offset",
+   "type": "int32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 24753,
+   "sub": 0,
+   "name": "velocity_offset",
+   "type": "int32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 24754,
+   "sub": 0,
+   "name": "torque_offset",
+   "type": "int16",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 24770,
+   "sub": 1,
+   "name": "interpolation_time_period",
+   "type": "uint8",
+   "access": "rw",
+   "default": "1"
+  },
+  {
+   "index": 24770,
+   "sub": 2,
+   "name": "interpolation_time_index",
+   "type": "int8",
+   "access": "rw",
+   "default": "-3"
+  },
+  {
+   "index": 24773,
+   "sub": 0,
+   "name": "max_acceleration",
+   "type": "uint32",
+   "access": "rw",
+   "default": "6553600"
+  },
+  {
+   "index": 24774,
+   "sub": 0,
+   "name": "max_deceleration",
+   "type": "uint32",
+   "access": "rw",
+   "default": "6553600"
+  },
+  {
+   "index": 24820,
+   "sub": 0,
+   "name": "following_error_actual_value",
+   "type": "int32",
+   "access": "ro",
+   "pdo": "tpdo"
+  },
+  {
+   "index": 24831,
+   "sub": 0,
+   "name": "target_velocity",
+   "type": "int32",
+   "access": "rw",
+   "pdo": "rpdo"
+  },
+  {
+   "index": 25858,
+   "sub": 0,
+   "name": "supported_drive_modes",
+   "type": "uint32",
+   "access": "ro",
+   "default": "0x00000385"
+  }
+ ],
+ "includes": [
+  "user_config.h",
+  "timing.h",
+  "can_diag.h",
+  "cal_status.h",
+  "preference_writer.h"
+ ]
+}

@@ -32,6 +32,7 @@ def _can_options(kwargs):
         "master_id": kwargs.get("master_id", DEFAULT_CAN_MASTER_ID),
         "timeout": kwargs.get("timeout", 1.0),
         "tty_baudrate": kwargs.get("tty_baudrate", 115200),
+        "protocol": kwargs.get("protocol", "cyberbeast"),
     }
 
 
@@ -39,9 +40,48 @@ def _discover_can(kwargs, manager, seconds, devices, errors, exclude_nodes=None,
                   include_configured_node=True):
     exclude_nodes = set(exclude_nodes or ())
     options = _can_options(kwargs)
+    protocol = options["protocol"]
+    configured = int(kwargs.get("node_id", DEFAULT_CAN_NODE_ID))
+
+    if protocol == "legacy":
+        # LEGACY 没有广播帧，只能主动探；默认只探配置的节点。
+        if not include_configured_node or configured in exclude_nodes:
+            return
+        try:
+            link = manager.link(node_id=configured, **options)
+            from .legacy import probe
+            version = probe(link.bus, configured, timeout=min(0.5, seconds))
+            if version is None:
+                return
+            devices.append(_open_device(link))
+        except Exception as error:
+            errors.append("CAN node %d: %s" % (configured, error))
+        return
+
+    if protocol == "canopen":
+        try:
+            listener = manager.link(node_id=configured, **options)
+            counts = listener.sniff(seconds)
+        except Exception as error:
+            errors.append("CAN: %s" % error)
+            return
+        nodes = {node for (node, kind) in counts
+                 if kind in ("heartbeat", "emcy") and 1 <= node <= 127}
+        if include_configured_node:
+            nodes.add(configured)
+        nodes.difference_update(exclude_nodes)
+        for node_id in sorted(nodes):
+            try:
+                link = manager.link(node_id=node_id, **options)
+                if not link.probe(timeout=min(0.5, seconds)):
+                    continue
+                devices.append(_open_device(link))
+            except Exception as error:
+                errors.append("CAN node %d: %s" % (node_id, error))
+        return
+
     try:
-        listener = manager.link(node_id=kwargs.get("node_id", DEFAULT_CAN_NODE_ID),
-                                **options)
+        listener = manager.link(node_id=configured, **options)
         counts = listener.sniff(seconds)
     except Exception as error:
         errors.append("CAN: %s" % error)
@@ -51,7 +91,7 @@ def _discover_can(kwargs, manager, seconds, devices, errors, exclude_nodes=None,
     nodes = {source for (source, msgtype) in counts
              if 1 <= source <= 127 and msgtype in node_messages}
     if include_configured_node:
-        nodes.add(kwargs.get("node_id", DEFAULT_CAN_NODE_ID))
+        nodes.add(configured)
     nodes.difference_update(exclude_nodes)
     for node_id in sorted(nodes):
         try:
@@ -167,6 +207,10 @@ def discover_devices(kwargs=None, include_can=True, include_usb=True, port=None,
     kwargs = dict(kwargs or {})
     devices = []
     errors = []
+    if kwargs.get("protocol", "cyberbeast") != "cyberbeast":
+        # --protocol 选的是 CAN 上的协议；USB 的 endpoint 树是另一条链路，
+        # 混进来会让“CANopen 设备”看起来像 CYBERBEAST。
+        include_usb = False
     if include_can:
         _discover_can(kwargs, can_manager or CanBusManager(), seconds, devices, errors,
                       exclude_nodes=exclude_nodes,

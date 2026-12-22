@@ -43,17 +43,28 @@ class Device:
                  can_data_bitrate=_p.DEFAULT_CAN_DATA_BITRATE,
                  can_id=_p.DEFAULT_CAN_NODE_ID,
                  can_master_id=_p.DEFAULT_CAN_MASTER_ID,
-                 can_tty_baudrate=115200):
+                 can_tty_baudrate=115200, can_protocol="cyberbeast"):
         if link is not None:
             self.link = link
         elif io is not None:
             self.link = FibreLink(io)
         elif can_interface:
-            self.link = CanLink(interface=can_interface, channel=can_channel,
-                                bitrate=can_bitrate, fd=can_fd,
-                                data_bitrate=can_data_bitrate, node_id=can_id,
-                                master_id=can_master_id, timeout=timeout,
-                                tty_baudrate=can_tty_baudrate)
+            if can_protocol == "legacy":
+                from .legacy import LegacyLink
+                self.link = LegacyLink(interface=can_interface, channel=can_channel,
+                                       bitrate=can_bitrate, node_id=can_id,
+                                       tty_baudrate=can_tty_baudrate, timeout=timeout)
+            elif can_protocol == "canopen":
+                from .canopen import CanopenLink
+                self.link = CanopenLink(interface=can_interface, channel=can_channel,
+                                        bitrate=can_bitrate, node_id=can_id,
+                                        tty_baudrate=can_tty_baudrate, timeout=timeout)
+            else:
+                self.link = CanLink(interface=can_interface, channel=can_channel,
+                                    bitrate=can_bitrate, fd=can_fd,
+                                    data_bitrate=can_data_bitrate, node_id=can_id,
+                                    master_id=can_master_id, timeout=timeout,
+                                    tty_baudrate=can_tty_baudrate)
         elif use_usb:
             self.link = FibreLink(UsbTransport(vid, pid, interface, ep_out, ep_in, timeout))
         else:
@@ -381,11 +392,12 @@ def connect(port=None, usb=False, interface=None, channel=None,
             timeout=1.0, tty_baudrate=115200, baud=115200,
             vid=DEFAULT_VID, pid=DEFAULT_PID, usb_interface=DEFAULT_USB_INTERFACE,
             ep_out=DEFAULT_EP_OUT, ep_in=DEFAULT_EP_IN,
-            fetch=True):
+            protocol="cyberbeast", fetch=True):
     """连接设备（库入口）。
 
     默认走 CAN（CYBERBEAST）：connect(channel="COM3") / connect(interface="pcan") /
     connect(interface="socketcan", channel="can0")。
+    `protocol="legacy"` / `"canopen"` 走同一根 CAN 上的另外两套协议。
     开发板可 connect(port="COM7") 或 connect(usb=True)。
     """
     if port:
@@ -398,7 +410,7 @@ def connect(port=None, usb=False, interface=None, channel=None,
                      can_channel=channel, can_bitrate=bitrate, can_fd=fd,
                      can_data_bitrate=data_bitrate, can_id=node_id,
                      can_master_id=master_id, timeout=timeout,
-                     can_tty_baudrate=tty_baudrate)
+                     can_tty_baudrate=tty_baudrate, can_protocol=protocol)
     if fetch:
         try:
             dev.fetch_descriptor()

@@ -108,7 +108,6 @@ CANTxMessage can_tx;
  * reported once myprintf() works - tells the user the previous run was killed
  * by the watchdog, i.e. the control loop had stopped running */
 static uint8_t watchdog_reset_flag = 0;
-
 // 参见https://www.eet-china.com/mp/a269236.html “Keil、IAR、CubeIDE中变量不被初始化方法”
 // 下述方法仅限于用Keil+AC6
 uint32_t _reboot_cookie __attribute__ ((section(".bss.NO_INIT")));
@@ -285,12 +284,12 @@ static void Jump_To_BOOT(void)
  * reconfigured.
  * NOTE: unlike upstream (where the startup assembly called it), this is called
  * from main() right after the C runtime has initialised .data/.bss and before
- * SystemClock_Config() - keep it there, the reset-cause latch below depends on
- * running before RCC_DeInit().
+ * SystemClock_Config() - keep it there, the watchdog flag latch below depends
+ * on running before RCC_DeInit().
  */
 void early_start_checks(void) {
-  /* Latch (and clear) the reset cause here: this runs before SystemClock_Config
-   * calls RCC_DeInit(), and the flags are sticky until they are cleared */
+  /* Latch the watchdog flag here: this runs before SystemClock_Config() calls
+   * RCC_DeInit(), and the flags are sticky until they are cleared. */
   watchdog_reset_flag = (RCC_GetFlagStatus(RCC_FLAG_IWDGRSTF) == SET);
   RCC_ClearResetFlag();
 
@@ -399,6 +398,7 @@ int main(void)
   /* MCU Configuration--------------------------------------------------------*/
 
   /* USER CODE BEGIN Init */
+  /* 先把上一轮留下的进度标记抄出来：一旦下面开了中断，ISR 会立刻把它覆盖掉 */
   early_start_checks(); // check dfu status
   /* USER CODE END Init */
 

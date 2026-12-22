@@ -4,6 +4,10 @@ CyberBeast 电机控制器（N32 motorcontrol 固件）的**上位机工具 + Py
 功能对标 `odrivetool`，但**以 CAN 为主**（CANable/slcan、PCAN、SocketCAN 等），
 并完整替代仓库里的 `tools/mc_ep.py`。
 
+支持固件的三套 CAN 协议：**CYBERBEAST**（默认，29-bit 扩展帧）、**LEGACY**
+（11-bit 标准帧）和 **CANopen**（CiA 301/402）。三者都能读参数树、写参数、
+执行动作、恢复出厂，并可用 `rmc motion` 走 CSP/CSV。
+
 - PyPI 分发名：**`robotmc`**（`rmc` 这个名字在 PyPI 已被别的项目占用）
 - import 名：`rmc`
 - 命令：**`rmc`**
@@ -16,6 +20,10 @@ CyberBeast 电机控制器（N32 motorcontrol 固件）的**上位机工具 + Py
 pip install robotmc                 # 基础功能（CAN + shell + 补全）
 pip install "robotmc[plot]"         # 另外装 matplotlib（liveplotter）
 ```
+
+直接使用仓库源码时，在
+`tools/rmc` 目录执行 `pip install -e .`，或在仓库根目录执行
+`pip install -e tools/rmc`；已经安装了 0.5.1 或更早版本时必须重装/升级后才会生效。
 
 Windows / Linux 都支持。CAN 适配器按后端另需：
 
@@ -81,8 +89,8 @@ CAN OTA + 变砖恢复。界面只有「控制台」（运动 + 监视**并排**
 
 ```bash
 $ rmc
-rmc 0.3.1 — robot_mc endpoint tool (protocol 2)
-✓ 已连接 m0 | serial=0x0123456789ABCDEF | fw=1.0.6.2 | hw=4.2.89 | slcan COM3，1000000 bit/s（Classic） | 261 endpoints | CRC 0x5A31
+rmc 0.5.2 — robot_mc endpoint tool (protocol 2)
+✓ 已连接 m0 | serial=0x0123456789ABCDEF | fw=1.1.4.1 | hw=4.2.89 | slcan COM3，1000000 bit/s（Classic） | 311 endpoints | CRC 0xE087
 m0.<TAB> 补全；输入 help() 查看用法，exit 退出。
 
 >>> m0.config.i_max
@@ -142,8 +150,11 @@ m0.<TAB> 补全；输入 help() 查看用法，exit 退出。
 | `rmc probe [--seconds S]` | 监听 + 读描述符的链路诊断 |
 | `rmc backup FILE` | 把描述符里 `persist: true` 的参数导出 JSON |
 | `rmc restore FILE [--yes] [--save]` | 回写（默认 dry-run 显示 diff；`--yes` 写；`--save` 再写 flash） |
+| `rmc factory-reset --yes [--defaults] [--bootloader] [--protocol P] [--no-verify]` | 恢复出厂：默认**删除配置区**（擦两页并重启）；`--defaults` 改为写一份默认值；`--bootloader` 在 App 连不上时通过 OpenBootloader 擦两页；`P` = `cyberbeast`（默认）/`legacy`/`canopen` |
+| `rmc erase-config --yes` / `rmc reset-config --yes` | 上面两种模式的显式别名 |
 | `rmc liveplotter NAME... [--window S] [--rate HZ]` | 实时曲线（需 `robotmc[plot]`） |
-| `rmc bench [--enable] [--profile hold\|sine\|step]` | 单关节实时台架：帧级控制 + 伺服环 + 时延统计（见下） |
+| `rmc bench [--enable] [--profile hold\|sine\|step]` | 单关节实时台架：帧级控制 + 伺服环 + 时延统计（CYBERBEAST，见下） |
+| `rmc motion csp\|csv\|torque\|current [--enable]` | 三种协议统一的 CSP/CSV/转矩/电流运动（见下） |
 | `rmc flash FILE [--addr A] [--erase auto\|pages\|none] [--no-verify] [--no-enter] [--wait S]` | CAN OTA 升级：进 OpenBootloader → 擦/写/校验 → 跳回 App（见下） |
 | `rmc recover [FILE] [--wait S]` | 变砖恢复：只按 bootloader 的 500 kbit/s 持续发 SYNC，抓到握手后（可选）刷机 |
 | `rmc version` / `--version` | 版本 |
@@ -155,9 +166,139 @@ m0.<TAB> 补全；输入 help() 查看用法，exit 退出。
 --channel COM3 / PCAN_USBBUS1 / can0            （slcan/pcan/socketcan 不给时自动猜）
 --bitrate 1000000   --fd --data-bitrate 5000000
 --can-id 1          --master-id 0xFE            --timeout 1.0
+--protocol cyberbeast|legacy|canopen            （设备当前 config.can_prot）
 --port COM7（CDC）  --usb（vendor interface）    --vid/--pid/--usb-interface
 --can（兼容 mc_ep.py 的写法，可省略）
 ```
+
+`--protocol legacy|canopen` 只支持 Classic，不能与 `--fd`/`--port`/`--usb` 同用。
+
+## 恢复出厂（删除配置区）
+
+```bash
+rmc factory-reset --yes              # 删除两页配置（0x0807C000/0x0807E000）+ 重启
+rmc factory-reset --defaults --yes   # 只把默认值写进 flash，不擦配置页
+rmc erase-config --yes               # 与第一条相同
+rmc reset-config --yes               # 与第二条相同
+
+# 设备当前不在 CYBERBEAST 时
+rmc factory-reset --yes --protocol legacy  --can-id 3 --bitrate 1000000
+rmc factory-reset --yes --protocol canopen --can-id 5 --bitrate 1000000
+```
+
+两种语义的区别：
+
+| 命令 | 固件动作 | 重启后 |
+|---|---|---|
+| `erase-config` | `action.erase_config`：擦两页、回读校验、重启 | `system.prefs_loaded=false`、`prefs_sequence=0`，旧固件留下的未知记录也一起消失 |
+| `reset-config` | `action.reset_config`：默认值写进 flash、重启 | `system.prefs_loaded=true`、`prefs_sequence` 递增，flash 上仍有一块有效配置 |
+
+- 两者都会把 `CAN_ID/CAN_PROT/CAN_BAUD` 恢复成出厂值
+  （**CYBERBEAST / Classic 1 Mbit/s / node 1**），标定/零点/齿槽表全部清空；
+  重启后必须重新 `action.calibrate` + `action.save`。
+- 命令回执后设备约 0.5 s 复位。默认会关闭链路、按出厂默认重连并核对
+  `prefs_loaded` / `prefs_sequence`；`--no-verify` 跳过。用 `--port`（native CDC）
+  连接时，恢复出厂会把 `usb_proto` 改回 1（SLCAN），CDC 不再响应 endpoint，
+  命令只提示、不重连——用 `--usb` 或 CAN 复核。
+- `--protocol legacy` / `--protocol canopen` 不需要 endpoint 描述符：rmc 直接发
+  协议帧（LEGACY：先 `CONTROL=menu` 再 `CONTROL=5/4`；CANopen：先读 `0x6041`
+  失能，再写 `0x2010:00="ERAS"` 或 `0x1011:01="load"`），随后仍按 CYBERBEAST 出厂
+  默认重连核对。`--protocol` 是全局选项，LEGACY/CANopen 的
+  `tree/get/set/monitor/motion` 也用它（见下一节）。
+- 没有 `--yes` 只打印警告，连设备都不会打开。
+- `action.erase_config` 是新增固件动作；老固件请用 `--defaults`，或升级后再擦。
+- **App 连不上 / 设备停在 bootloader**：加 `--bootloader`（等价 `--no-enter`），
+  工具不连 App，直接通过 OpenBootloader 只擦 `0x0807C000`/`0x0807E000` 两页配置
+  并整页回读，然后跳回 App。`--wait S` 此时是等 SYNC 握手的秒数（默认进过 App
+  不等，否则 15 s）；`--go-addr 0` 停在 bootloader。`rmc factory-reset --yes`
+  在连不上 App 时也会自动走这条路径，所以配合 `rmc recover --wait 60` 就能在
+  "没有任何 endpoint 通道"时恢复出厂。
+- **只擦 `CONFIG_PAGES`**（页 62/63），绝不 mass erase、不碰 bootloader / App 区
+  （`ota.erase_config_pages()` 是库入口）；bootloader 若拒绝配置页，回读校验会报
+  "配置页没有被擦掉"并给出 J-Link 的擦除范围（**只擦这两页，不要整片擦**）。
+- **socketcan 例外**：速率归内核管，App（1 Mbit/s）与 bootloader（500 kbit/s）
+  不能一条命令切换，工具会直接拒绝并给出分两步的命令；`--bootloader` 下擦完也
+  不会自动核对（无法把接口切回 1 Mbit/s），会打印手动核对命令。
+
+shell 里同名入口：
+
+```python
+factory_reset(yes=True)               # 删除配置区
+factory_reset(defaults=True, yes=True)  # 写默认值
+erase_config(yes=True, enter=False, wait=60)  # App 连不上：bootloader 擦两页
+```
+
+## 三种 CAN 协议（LEGACY / CYBERBEAST / CANopen）
+
+`--protocol` 选择**设备当前运行**的协议（对应 `config.can_prot` 0/1/2），不是切换
+设备协议。切换设备协议仍走 CYBERBEAST endpoint 或 USB：
+
+```bash
+# 当前是 CYBERBEAST 时切到 CANopen（改完 save + reboot 生效）
+rmc set config.can_prot 2
+rmc set config.can_id 5
+rmc call action.save
+rmc call action.reboot
+
+# 然后按 CANopen 访问
+rmc --protocol canopen --can-id 5 --channel COM7 tree
+rmc --protocol canopen --can-id 5 get config.vel_gain
+rmc --protocol canopen --can-id 5 set config.vel_gain 20
+rmc --protocol canopen --can-id 5 call action.save
+```
+
+```bash
+# LEGACY（config.can_prot=0）
+rmc --protocol legacy --can-id 3 --channel COM7 tree
+rmc --protocol legacy --can-id 3 get telemetry.position
+rmc --protocol legacy --can-id 3 set command.p_des 1.0
+rmc --protocol legacy --can-id 3 call action.motor_mode
+```
+
+- **CYBERBEAST**：29-bit 扩展帧，支持 FD（`--fd`）；参数树来自固件 JSON 描述符。
+- **LEGACY**：11-bit 标准帧，Classic、节点号 1..127。rmc 用
+  `READ_VARS` 轮询出 `telemetry.*` 与只读 `config.*`，用 `SET_PV/SET_GAINS/
+  SET_TFF` 写 `command.*`；`action.*` 对应 `CONTROL` 1..6。LEGACY 的
+  `CAN_VAR_VERSION` 只有 `major + 0.01*minor`，没有 revision/unreleased，
+  所以 shell 显示 `1.1.x` 而不是伪造 `1.1.0`；完整版本用 CYBERBEAST/CANopen。
+  没有描述符，端点表是 rmc 内置的合成表（每次读一个/两个浮点，比 CYBERBEAST 慢）。
+- **CANopen**：11-bit，Classic、节点号 1..127。`od.x<index>.<name>` 暴露整个
+  对象字典；常用对象另有别名：`config.vel_gain` / `config.pos_gain` /
+  `config.i_max` / `config.gr` / `telemetry.position` / `cia402.controlword` /
+  `timing.total_max` … SDO 支持 expedited + segmented，`0x100A` 版本字符串
+  会自动分段读。`action.save/reset_config/erase_config/reboot/clear_fault/
+  nmt_start/nmt_stop` 直接写 OD/NMT。
+- 三种协议的恢复出厂见上一节；LEGACY/CANopen 的 `action.save` 语义与
+  CYBERBEAST 相同（写 flash，门极必须关闭）。
+
+### 统一运动（CSP/CSV）
+
+```bash
+# 先试运行：只读检查，不使能、不发控制帧
+rmc --protocol canopen --can-id 5 motion csp --position 0.5 --velocity 30 --current 4
+
+# 真的动：CSP 到 0.5 转（输出轴），速度限幅 30 RPM，电流限幅 4 A（电机端）
+rmc --protocol canopen --can-id 5 motion csp --position 0.5 --velocity 30 \
+    --current 4 --duration 3 --rate 50 --enable --csv run.csv
+
+# CSV：输出轴 60 RPM
+rmc --protocol legacy --can-id 3 motion csv --velocity 60 --current 3 \
+    --duration 3 --enable
+```
+
+- 单位：`--position` 输出轴**转**、`--velocity` 输出轴 **RPM**、`--torque`
+  输出轴 **N·m**、`--current` **电机端 A**。固件内部按 `GR`/`KT` 换算，三种
+  协议对用户是同一套单位。
+- 不加 `--enable` 只打印计划和当前状态；退出/异常时自动回 MENU（关栅）或
+  CiA 402 失能。
+- CYBERBEAST 走 `CyberBeastMaster` 的 CSP/CSV/TORQUE/CURRENT 帧；LEGACY 走
+  固件新增的 `0x7/0x8/0x9/0xA`（**所有多字节量小端**，rmc 自动按小端打包）；
+  CANopen 走 RPDO1/2/3 + SYNC，状态从 TPDO1/2 取。
+- CANopen 的 `--current` 默认读 `config.i_max`（OD `0x2000:09`），按
+  `0x6073` 千分比下发；`0x607F` 只用于 CSP 的速度限幅。
+- `--csv` 写 `t,position_rad,velocity_rad_s,current_a`；CANopen 的电流列由
+  TPDO2 的转矩按 `KT·GR` 估算，LEGACY 的遥测帧只有位置/速度，所以电流列留空
+  （NaN）。
 
 ## Python 库
 
@@ -175,6 +316,24 @@ with connect(interface="slcan", channel="COM3") as dev:
 
     backup = dev.backup()                # persist 参数 dict
     dev.restore(backup, dry_run=False)   # 回写，返回逐条结果
+
+# 恢复出厂是独立动作：会关闭链路、等待重启并按出厂默认重连核对
+# from rmc import factory_reset
+# factory_reset(dev, mode="erase")     # 或 mode="defaults"
+
+# 其它协议：同一套 Device 接口，只是 link 不同
+with connect(protocol="legacy", interface="slcan", channel="COM7", node_id=3) as dev:
+    print(dev.telemetry.position)
+    dev.command.p_des = 1.0
+
+with connect(protocol="canopen", interface="slcan", channel="COM7", node_id=5) as dev:
+    print(dev.config.vel_gain, dev.cia402.statusword)
+    dev.action.save()
+
+# 统一运动（不加 enable 只做只读检查）
+from rmc import motion
+motion.run(dev, "csp", position=0.5, velocity=30.0, current=4.0,
+           duration=3.0, rate=50.0, enable=True)
 ```
 
 - 代理树只构造不读总线；只有取值/显示时才读。**动作端点的 `repr` 不会执行它**。
@@ -211,7 +370,8 @@ loop.stop(); master.stop()
 
 - `ServoLoop` 不管主线程卡多久都继续按最后一拍目标下发（等于 keepalive），
   所以固件的 `config.can_timeout` 不会在策略推理 200 ms 时卸力。
-- 目标之间按 `vel_limit` 线性插值；要梯形加减速就把 `config.input_mode` 设 5。
+- 目标之间按 `vel_limit` 线性插值；要梯形加减速就把 `config.input_mode` 设 5，
+  要加加速度受限的 S 曲线就设 10（配合 `config.trap_jerk_limit`）。
 - MIT 帧是 12 位定标（kp 分辨率 0.12 N·m/rad），纯位置场景用 CSP 更干净；
   CSP 帧的 `amps` 是**电机端电流限幅**，0 会被固件当真（等于没力矩），
   所以 `ServoLoop(i_max=...)` 必须给真实值。
@@ -287,6 +447,10 @@ rmc --channel COM7 recover build/robot_mc.bin --wait 60
   自动重新 SYNC 再擦一次；写入/回读校验遇到丢帧（例如
   `等待 CAN 帧超时（期望 ID 0x000, 0x011）`）也会**重新握手并重试当前块**，不会
   直接把整次升级判死。
+- N32 OpenBootloader 在协议检测完成后再收到 SYNC（ID `0x128` + `0x7F`）会当成
+  未知命令回 NACK；`rmc` 把这种 NACK 视为“bootloader 已在命令模式，继续”，所以
+  `flash`/`recover`/`erase-config --bootloader` 的“先等 SYNC 再升级”不会因此失败
+  （0.5.2 修复）。
 - `rmc flash` 如果**连不上 App**（典型状态：上次升级失败后设备停在 bootloader，
   或已从坏镜像启动），会自动改按 bootloader 继续；失败时打印 `rmc recover` 提示。
 - **变砖恢复**（App 起不来、连不上，工具一直报 SYNC 超时）：`rmc recover <固件>`
@@ -311,6 +475,7 @@ Python 库：
 from rmc import ota
 
 ota.upgrade("build/robot_mc.bin", interface="slcan", channel="COM7")  # 需已在 bootloader
+ota.erase_config_pages(bus)                                          # 只擦两页配置
 # 或者先让设备进 bootloader：
 from rmc import connect
 dev = connect(interface="slcan", channel="COM7")
@@ -335,8 +500,21 @@ dev.close()
 - **电机精灵等 GUI 在集成 SLCAN（COM12）打不开、`O` 被 BEL**：它们通常固定发
   `Y2/Y5`；1.1.0 起 Classic 下忽略 `Y`，且 `C` 会清空上一次的 `S/Y` 请求。
   更新固件后重新打开即可。
+- **写参数报 "endpoint N 写没有应答"**：2026-12-12 台架复盘——**旧固件**
+  （2026-12-12 之前的镜像）的 PARAM_WRITE 应答帧本身是坏的（ID 的 `src` 变成 88、
+  载荷多一个字节），主站收不到匹配的 ACK，但**写入其实生效**。刷成当前分支固件后
+  ACK 恢复正确（`0x1087F804 1->254 [00 00 b6 00 00 00 00 00]`）。工具现在只等
+  0.4 s ACK（确认过不回 ACK 后降到 0.06 s），然后**以读回值为准**、只提示一次，
+  所以新旧固件都能用；`--no-verify` 之类只发不读的场景仍然会报这个错。
+  诊断：`node tools/rmc/web/tests/write_probe.mjs COMx config.input_mode 3`。
 - **一帧都没有**：先 `rmc probe`（只监听）。检查 CANH/CANL、120 Ω 终端、
-  速率是否等于 `config.can_baud`、`config.can_prot` 是否为 1（CYBERBEAST）。
+  速率是否等于 `config.can_baud`、`config.can_prot` 是否和 `--protocol` 一致
+  （0=LEGACY / 1=CYBERBEAST / 2=CANopen）。LEGACY 没有广播帧，`scan` 会主动探
+  配置的 `--can-id`；CANopen 看 `0x700+node` 心跳，静默节点用 `--can-id` 直接
+  连（rmc 会 SDO 探 `0x1000`）。
+- **CANopen `set` 读回没变**：`0x6040` 写控制字后状态按 CiA 402 跳转；`0x6060`
+  在使能期间改模式会走重播种。先用 `rmc --protocol canopen get cia402.statusword`
+  确认状态，再写目标；`0x1010` 只写 `:01`（`:00` 是条目数）。
 - **用错波特率之后再也连不上**：设备 TX 队列卡在一帧等 ACK，`can_tec` 会到 ~248
   且不会自愈。用 USB 读 `telemetry.can_tec`（>128 即中招）后
   `rmc --port COMx call action.reboot`。
@@ -369,6 +547,9 @@ python -m pytest -q            # 或：仓库根 make hosttest-rmc
 属性树、tab 补全（rlcompleter + IPython）、backup/restore、CLI 接线，以及
 `rmc flash` 的 OTA 流程（`tests/test_ota.py`：假 OpenBootloader 的擦页/写入/
 回读/跳转、"第一个 erase 超时就重新 SYNC"、镜像范围拒绝、11-bit slcan 帧）。
+新增 `tests/test_legacy_transport.py` / `test_canopen_transport.py`：LEGACY
+合成参数树与 CSP/CSV 帧、CANopen 全量 OD 表 + segmented SDO + RPDO/SYNC +
+CiA 402 使能/失能。
 
 ### 2) 跨进程端到端（推荐：测 CLI / shell / mc_ep shim）
 
@@ -423,7 +604,7 @@ python tools/mc_ep.py --can --interface udp_multicast \
 python -m build
 python -m venv .venv-rmc
 .venv-rmc\Scripts\activate            # Linux: source .venv-rmc/bin/activate
-pip install dist/robotmc-0.3.1-py3-none-any.whl   # 版本号按 dist/ 里的实际文件
+pip install dist/robotmc-0.5.2-py3-none-any.whl   # 版本号按 dist/ 里的实际文件
 rmc --version
 ```
 
