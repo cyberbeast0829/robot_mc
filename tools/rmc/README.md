@@ -91,7 +91,7 @@ CAN OTA + 变砖恢复。界面只有「控制台」（运动 + 监视**并排**
 ```bash
 $ rmc
 rmc 0.6.0 — robot_mc endpoint tool (protocol 2)
-✓ 已连接 m0 | serial=0x0123456789ABCDEF | fw=1.1.5.0 | hw=4.2.89 | slcan COM3，1000000 bit/s（Classic） | 311 endpoints | CRC 0xE087
+✓ 已连接 m0 | serial=0x0123456789ABCDEF | fw=1.1.6.0 | hw=4.2.98 | slcan COM3，1000000 bit/s（Classic） | 311 endpoints | CRC 0xE883
 m0.<TAB> 补全；输入 help() 查看用法，exit 退出。
 
 >>> m0.config.i_max

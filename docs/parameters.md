@@ -111,7 +111,7 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.vel_ctrl_noise` | 281 | float | rw |  | 0.001 .. 0.2 | 0.2 | 是 | 速度环反馈（另一套窗口）的相对噪声目标：默认 0.2（2026-12-17 台架 CBA04、GR 20.25：取 0.2 缩短反馈滞后后，配合较硬的 vel_gain 把 1 RPM 的 0.5 s 窗口速度波动从约 4% 降到 0.6%，1~153 RPM 全域 0.5 s 窗口均低于 1%）。窗口越长噪声越小但滞后越大；噪声经 vel_gain 变成电流纹波，不要调得太激进 |
 | `config.dither_amp` | 282 | float | rw | A | 0.0 .. 2.0 | 0.2 | 是 | 低速 dither 幅值（q 轴电流正弦，0 = 关闭）。用于压 friction stick-slip（0.1~1 RPM 的蠕动）：本机 CBA04 实测 0.2 A 配 100 Hz 最好（0.1 A/300 Hz 在 2 RPM 的波动约高一倍）；幅值越大低速波动越小，但电流噪声/发热越大 |
 | `config.dither_freq` | 283 | float | rw | Hz | 10.0 .. 5000.0 | 100.0 | 是 | 低速 dither 频率（Hz）。机械上被惯量滤掉：dv ~ dT/(J*2*pi*f)，频率越高速度扰动越小，但会引入可听噪声和铁损；本机 CBA04 实测 100 Hz 对低速速度波动优于 300 Hz |
-| `config.dither_v_max` | 284 | float | rw | rad/s | 0.0 .. 20.0 | 0.5 | 是 | 只在 0 < \|v_setpoint\| 低于该值（输出轴 rad/s）时注入 dither；静止时不抖 |
+| `config.dither_v_max` | 284 | float | rw | rad/s | 0.0 .. 20.0 | 0.5 | 是 | 只在 DITHER_V_MIN < \|v_setpoint\| 低于该值（输出轴 rad/s）时注入 dither；低于固定下限 0.02 rad/s（约 0.19 RPM，motion.c 的 DITHER_V_MIN）时不抖，避免 CSP 到位保持时位置环的微小速度噪声把 dither 一直打开 |
 | `config.vel_sched_en` | 278 | bool | rw |  | — | 1 | 是 | 速度环增益随测速滞后自动降低带宽（保证相位余量）。关闭只用于台架 A/B 对照 |
 | `config.cogging_settle_ms` | 223 | int32 | rw | ms | 0 .. 500 | 40 | 是 | 标定：每个点位置进入阈值后还要保持多久才开始采样（默认 40 ms）。调大更稳、标定更慢 |
 | `config.cogging_avg` | 224 | int32 | rw | cycle | 1 .. 400 | 80 | 是 | 标定：每个点采样平均的控制周期数（40 kHz，默认 80 = 2 ms）。调大抑制噪声、标定更慢 |

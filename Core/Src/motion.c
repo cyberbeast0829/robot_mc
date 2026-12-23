@@ -56,6 +56,12 @@
 #define INERTIA_I_MAX_FRAC		0.5f				// 测试电流 ≤ 0.5·I_MAX
 #define INERTIA_FIT_T			0.100f				// pos_error_fault 推荐值里用的恢复时间（s）
 
+/* 低速 dither 的速度下限（输出轴 rad/s，约 0.19 RPM）。CSP 到位后位置环输出
+ * 仍有量化/测速噪声引起的微小 v_setpoint；若只判 |v_setpoint|>0，dither 会
+ * 一直开着，在静止保持时注入 100 Hz、0.2 A 的转矩纹波（实测 i_q σ 0.06→0.26 A）。
+ * 0.02 远低于 1 RPM（0.105 rad/s），不影响 1 RPM 的低速抑振。 */
+#define DITHER_V_MIN			0.02f
+
 /* GR 可以在运行期改（config.gr），所以每拍重算；非法值退化为 1，
  * 免得除零把速度反馈变成 inf 灌进电流环 */
 static float inv_gear_ratio(void)
@@ -579,7 +585,7 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 	controller->i_d_des = 0.0f;
 }
 
-/* 低速 dither：0 < |v_setpoint| < DITHER_V_MAX 时在 q 轴电流上叠一个高频正弦。
+/* 低速 dither：DITHER_V_MIN < |v_setpoint| < DITHER_V_MAX 时在 q 轴电流上叠一个高频正弦。
  * 目的不是"让速度更准"，而是把静摩擦/Stribeck 负阻尼造成 stick-slip 的接触面
  * 一直保持在动摩擦区（见 user_config.h 的 DITHER_* 注释）。幅值不参与速度环的
  * 限幅判断，但会在 commutate() 里被 i_max 一起钳住。 */
@@ -592,7 +598,7 @@ void motion_dither(ControllerStruct *controller)
 	if (controller->ctrl_mode == CTRL_IMPEDANCE) { return; }
 	const float v = controller->v_setpoint;
 	const float va = (v > 0.0f) ? v : -v;
-	if (!(va > 0.0f) || (va > DITHER_V_MAX)) {
+	if (!(va > DITHER_V_MIN) || (va > DITHER_V_MAX)) {
 		controller->dither_phase = 0;
 		return;
 	}

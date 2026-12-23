@@ -1148,7 +1148,7 @@
       "min": 0.0,
       "max": 20.0,
       "unit": "rad/s",
-      "brief": "只在 0 < |v_setpoint| 低于该值（输出轴 rad/s）时注入 dither；静止时不抖",
+      "brief": "只在 DITHER_V_MIN < |v_setpoint| 低于该值（输出轴 rad/s）时注入 dither；低于固定下限 0.02 rad/s（约 0.19 RPM，motion.c 的 DITHER_V_MIN）时不抖，避免 CSP 到位保持时位置环的微小速度噪声把 dither 一直打开",
       "persist": true,
       "default": 0.5
     },

@@ -191,7 +191,7 @@ node tools/rmc/web/tests/real_device_smoke.mjs COM7
 # RAW=1 环境变量可打印原始帧
 ```
 
-上面这台设备的期望输出：`311 个 endpoint，CRC 0xE087`、`fw 1.1.5.0`、`hw 4.2.89`、
+上面这台设备的期望输出：`311 个 endpoint，CRC 0xE883`、`fw 1.1.6.0`、`hw 4.2.98`、
 `config.i_max 12 → 写回 12`、`节点 1：20 帧，心跳 state=1`。
 
 单测写路径（打印收发帧，判断是帧格式还是 ACK 丢了）：
