@@ -6,7 +6,7 @@ import { mountMonitor } from './ui/monitor.js';
 import { mountMotion } from './ui/motion.js';
 import { mountBackup } from './ui/backup.js';
 import { mountFirmware } from './ui/firmware.js';
-import { SlcanPort } from './core/slcan.js';
+import { SlcanPort, reopenSlcan } from './core/slcan.js';
 import { CyberBus } from './core/bus.js';
 import { Device } from './core/device.js';
 import { MockDevicePort, DEMO_PARAMS } from './core/mock.js';
@@ -435,28 +435,41 @@ async function boot() {
 }
 
 ctx.reconnect = async () => {
-	// OTA 之后：适配器还在（独立适配器拓扑），把总线重新挂上并重新扫描；
-	// 控制器自带的 CDC 口在进 bootloader 时就没了，这里会失败并提示手动重选。
+	// OTA/重启之后：把当前 SerialPort 按原速率重新打开并重新扫描。
+	// 独立 CAN 适配器一直在；控制器自带的 USB CDC 会先断线、复位后再枚举。
+	// Chrome 下旧 SerialPort 句柄重枚举后会永久 open 失败，reopenSlcan 会从
+	// navigator.serial.getPorts() 取同 VID/PID 的新句柄（旧句柄兜底）并最多重试 8 s
+	// （与 rmc._post_flash_check 的 6 s 重连对齐，给 bootloader/App 初始化多留余量）。
 	const slcan = store.state.port;
 	const { bitrate, fd, mode } = store.state;
 	if (mode === 'demo') {
 		try { await shutdown(); } catch { /* ignore */ }
-		return;
+		return true;
 	}
 	if (!slcan || typeof slcan.open !== 'function') {
 		await shutdown();
 		toast('设备重启后请重新点「连接」', '', 8000);
-		return;
+		return false;
 	}
 	await shutdown();
 	try {
-		await slcan.open({ bitrate, fd, dataBitrate: fd ? 5000000 : 0 });
+		await reopenSlcan(slcan, { bitrate, fd, dataBitrate: fd ? 5000000 : 0 }, {
+			timeoutMs: 8000, intervalMs: 250,
+			onRetry: (attempt) => {
+				if (attempt === 1 || attempt % 8 === 0) {
+					store.log('dim', `等待设备 USB CDC 重新枚举（第 ${attempt} 次尝试）…`);
+				}
+			},
+		});
 		await attachBus(new CyberBus(slcan, { masterId: Number(inpMaster.value) || 0xfe }), {
 			mode: 'connected', bitrate, fd,
 		});
 		toast('已重新连接并扫描总线', 'ok');
+		return true;
 	} catch (error) {
+		try { await slcan.close(); } catch { /* ignore */ }
 		toast('重连失败：' + error.message + '\n请重新点「连接」。', 'err', 10000);
+		return false;
 	}
 };
 

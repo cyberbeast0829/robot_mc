@@ -259,6 +259,12 @@ static void Jump_To_BOOT(void)
        
     /* Config system clock with HSI */ 
     SetSysClockToHSI();
+
+    /* 进 ROM DFU 之前把六路预驱输入主动拉低（PA8/9/10、PB13/14/15）。
+     * NVIC_SystemReset() 已经把 GPIO 恢复成默认浮空，SetSysClockToHSI() 的
+     * RCC_DeInit() 又关了 GPIO 时钟，所以必须在切完时钟之后、跳转之前重新
+     * 配置并驱动为低；跳进 ROM 后不会再经过 App 的 GPIO 初始化。 */
+    gate_driver_pins_pull_low();
     
     /* Set JumpBoot addr */
     pFunction JumpBoot = (pFunction)BootAddr;

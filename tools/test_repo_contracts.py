@@ -69,6 +69,9 @@ class RepositoryContractTests(unittest.TestCase):
     def test_isr_contract(self):
         self.assertCheckPasses(contracts.check_isr_contract)
 
+    def test_dfu_gate_pins_safe(self):
+        self.assertCheckPasses(contracts.check_dfu_gate_pins_safe)
+
     def test_flash_ownership(self):
         self.assertCheckPasses(contracts.check_flash_ownership)
 

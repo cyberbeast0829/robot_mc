@@ -13,7 +13,7 @@ from fake_device import PARAMS, FakeDevice
 from rmc import ota
 from rmc.device import Device
 from rmc.errors import EpError
-from rmc.transport.can import PyCanBus, SlcanBus
+from rmc.transport.can import PyCanBus, SlcanBus, SlcanDisconnected
 
 ACK = 0x79
 
@@ -932,3 +932,120 @@ def test_shell_erase_config_from_bootloader():
     assert result["verified"] is True
     assert fake.erased_pages == [62, 63]
     assert fake.go_addr is None
+
+
+# ---- USB-CDC SLCAN bootloader: re-enumeration after App reset --------------
+
+def test_open_bootloader_bus_wait_retries_open_and_sync(monkeypatch):
+    buses = []
+    sync_calls = []
+
+    class FakeBus:
+        def __init__(self, index):
+            self.index = index
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    class FakeBootloader:
+        def __init__(self, bus, timeout=1.5, log=None):
+            self.bus = bus
+
+        def sync(self, timeout=None):
+            sync_calls.append(self.bus.index)
+            if len(sync_calls) == 1:
+                raise ota.BootloaderError("still the App / old handle")
+
+    def fake_open(interface, channel, tty_baudrate, log=None):
+        if not buses:
+            raise EpError("could not open port COM_TEST")
+        if len(buses) == 1:
+            bus = FakeBus(0)
+            buses.append(bus)
+            return bus
+        bus = FakeBus(1)
+        buses.append(bus)
+        return bus
+
+    monkeypatch.setattr(ota, "open_bootloader_bus", fake_open)
+    monkeypatch.setattr(ota, "Bootloader", FakeBootloader)
+    # first open succeeds but the old handle fails SYNC; second open+sync works
+    buses = [None]
+    bus, channel = ota.open_bootloader_bus_wait(
+        "slcan", "COM_TEST", 115200, 2.0, timeout=0.05)
+    assert channel == "COM_TEST"
+    assert bus.index == 1
+    assert len(sync_calls) == 2
+    assert buses[1].closed is True          # failed-handle was closed
+    assert bus.closed is False
+
+
+def test_open_bootloader_bus_wait_resolves_missing_slcan_channel(monkeypatch):
+    guesses = []
+    opened = []
+
+    class FakeBus:
+        def close(self):
+            pass
+
+    class FakeBootloader:
+        def __init__(self, bus, timeout=1.5, log=None):
+            pass
+
+        def sync(self, timeout=None):
+            pass
+
+    def fake_guess(interface):
+        guesses.append(interface)
+        if len(guesses) == 1:
+            raise EpError("no CANable port yet")
+        return "COM9"
+
+    def fake_open(interface, channel, tty_baudrate, log=None):
+        opened.append(channel)
+        return FakeBus()
+
+    monkeypatch.setattr(ota, "guess_can_channel", fake_guess)
+    monkeypatch.setattr(ota, "open_bootloader_bus", fake_open)
+    monkeypatch.setattr(ota, "Bootloader", FakeBootloader)
+    bus, channel = ota.open_bootloader_bus_wait(
+        "slcan", None, 115200, 1.0, timeout=0.05)
+    assert channel == "COM9"
+    assert opened == ["COM9"]
+    assert guesses == ["slcan", "slcan"]
+
+
+def test_go_tolerates_slcan_disconnect_after_command():
+    """USB-CDC bootloader jumps and drops D+ right after GO; the ACK read may
+    race the re-enumeration and raise SlcanDisconnected / ClearCommError."""
+    sent = []
+
+    class FakeBus:
+        def __init__(self):
+            self.command_sent = False
+
+        def send(self, can_id, data, extended=True):
+            sent.append((can_id, bytes(data), extended))
+            self.command_sent = True
+
+        def recv(self, timeout=0.0):
+            if self.command_sent:
+                raise SlcanDisconnected("ClearCommError failed (13)")
+            return None
+
+    ota.Bootloader(FakeBus(), timeout=0.1).go(ota.APP_BASE)
+    assert sent == [(ota.CMD_GO, ota.APP_BASE.to_bytes(4, "big"), False)]
+
+
+def test_slcan_recv_converts_serial_disconnect_to_slcan_disconnected():
+    class DeadSerial:
+        @property
+        def in_waiting(self):
+            raise OSError("ClearCommError failed (13)")
+
+    bus = object.__new__(SlcanBus)
+    bus.buf = b""
+    bus.ser = DeadSerial()
+    with pytest.raises(SlcanDisconnected):
+        bus.recv(0)

@@ -38,6 +38,10 @@ extern "C" {
 void MX_GPIO_Init(void);
 
 /* USER CODE BEGIN Prototypes */
+/* 把六路预驱输入（GHS_U/V/W、GLS_U/V/W）切成 GPIO 推挽输出并驱动为低。
+ * 进 DFU / OpenBootloader 之前必须先关 ATIM1 的 MOE（或外设已复位），
+ * 然后调用本函数；它只改 GPIO，不依赖定时器/中断。 */
+void gate_driver_pins_pull_low(void);
 
 /* USER CODE END Prototypes */
 

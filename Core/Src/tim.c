@@ -39,26 +39,20 @@ void MX_TIM1_Init(void)
   RCC_EnableAPB2PeriphClk(RCC_APB2_PERIPH_AFIO, ENABLE);
   RCC_EnableAHB1PeriphClk(RCC_AHB_PERIPHEN_GPIOA | RCC_AHB_PERIPHEN_GPIOB, ENABLE);
 
-  // PA8 --> GHS_U
-  // PA9 --> GHS_V
-  // PA10 --> GHS_W
   GPIO_InitStruct(&GPIO_InitStructure);
   GPIO_InitStructure.Pin        = GHS_U_Pin | GHS_V_Pin | GHS_W_Pin;
   GPIO_InitStructure.GPIO_Mode  = GPIO_MODE_AF_PP;
   GPIO_InitStructure.GPIO_Pull  = GPIO_NO_PULL;
   GPIO_InitStructure.GPIO_Current = GPIO_DC_12mA;
-  GPIO_InitStructure.GPIO_Alternate = GPIO_AF_ATIM1_CH1_PA8; // GPIO_AF_ATIM1_CH2_PA9/GPIO_AF_ATIM1_CH3_PA10
+  GPIO_InitStructure.GPIO_Alternate = GPIO_AF_ATIM1_CH1_PA8;
   GPIO_InitStructure.GPIO_Slew_Rate = GPIO_SLEW_RATE_FAST;
   GPIO_InitPeripheral(GHS_GPIO_Port, &GPIO_InitStructure);
 
-  // PA7 --> GLS_U
-  // PB0 --> GLS_V
-  // PB1 --> GLS_W
   GPIO_InitStructure.Pin = GLS_U_Pin;
   GPIO_InitStructure.GPIO_Alternate = GPIO_AF_ATIM1_CH1N_PA7;
   GPIO_InitPeripheral(GLS_U_GPIO_Port, &GPIO_InitStructure);
   GPIO_InitStructure.Pin = GLS_V_Pin | GLS_W_Pin;
-  GPIO_InitStructure.GPIO_Alternate = GPIO_AF_ATIM1_CH2N_PB0; // GPIO_AF_ATIM1_CH3N_PB1
+  GPIO_InitStructure.GPIO_Alternate = GPIO_AF_ATIM1_CH2N_PB0;
   GPIO_InitPeripheral(GLS_VW_GPIO_Port, &GPIO_InitStructure);
 
   TIM_InitTimBaseStruct(&TIM_TimeBaseStructure);

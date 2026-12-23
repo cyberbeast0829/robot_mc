@@ -25,7 +25,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from .errors import EpError
 from .protocol import DEFAULT_CAN_INTERFACE
-from .transport.can import PyCanBus, SlcanBus, guess_can_channel
+from .transport.can import PyCanBus, SlcanBus, SlcanDisconnected, guess_can_channel
 
 # ---- OpenBootloader 协议常量 ---------------------------------------------
 
@@ -380,8 +380,15 @@ class Bootloader:
 
     def go(self, address: int) -> None:
         self._command(CMD_GO, address.to_bytes(4, "big"))
-        self.expect_ack(CMD_GO, "go:start")
-        self.expect_ack(CMD_GO, "go:end")
+        try:
+            self.expect_ack(CMD_GO, "go:start")
+            self.expect_ack(CMD_GO, "go:end")
+        except SlcanDisconnected as error:
+            # USB-CDC bootloader：GO 的两帧 ACK 发出后马上断开 D+、App 重新
+            # 枚举成同一个 COM 口。Windows usbser 可能还没被主循环读走 ACK
+            # 就已失效，GO 之后的断开应视为「已跳转」；是否真的回来由后面的
+            # _post_flash_check 重连 App 判定。
+            self.log("GO 后串口断开（设备重新枚举，继续等待 App）：%s" % error)
 
 
 # ---- 总线 ----------------------------------------------------------------
@@ -409,6 +416,51 @@ def open_bootloader_bus(interface: str = DEFAULT_CAN_INTERFACE,
         return SlcanBus(channel, BOOTLOADER_BITRATE, False, BOOTLOADER_BITRATE,
                         tty_baudrate)
     return PyCanBus(interface, channel, BOOTLOADER_BITRATE, False, BOOTLOADER_BITRATE)
+
+
+def open_bootloader_bus_wait(interface: str = DEFAULT_CAN_INTERFACE,
+                             channel: Optional[str] = None,
+                             tty_baudrate: int = 115200,
+                             seconds: float = 0.0,
+                             timeout: float = 0.5,
+                             log: Optional[Log] = None):
+    """Open the bootloader bus and wait until its SYNC handshake succeeds.
+
+    With a USB-CDC SLCAN bootloader, resetting from the App makes the COM
+    port disappear and come back after USB re-enumeration.  A single
+    ``open_bootloader_bus()`` right after ``RESET_SETTLE`` can fail (or open
+    the old App handle), so retry open+SYNC here.  ``seconds`` is the wall
+    clock budget; ``channel=None`` re-guesses the SLCAN port on every try
+    (useful for ``recover`` while the board is still powering up).
+
+    Returns ``(bus, channel)`` -- the SYNC has already been acknowledged.
+    """
+    deadline = time.time() + max(0.0, float(seconds))
+    last = None
+    sync_timeout = min(0.5, max(0.05, float(timeout)))
+    while True:
+        bus = None
+        try:
+            used_channel = channel
+            if not used_channel:
+                used_channel = guess_can_channel(interface)
+            bus = open_bootloader_bus(interface, used_channel, tty_baudrate,
+                                      log=log)
+            Bootloader(bus, timeout=sync_timeout, log=log).sync(
+                timeout=sync_timeout)
+            return bus, used_channel
+        except Exception as error:      # serial/EpError/USB re-enumeration
+            last = error
+            if bus is not None:
+                try:
+                    bus.close()
+                except Exception:
+                    pass
+            if time.time() >= deadline:
+                raise EpError(
+                    "在 %.1f s 内没能打开并与 bootloader 握手（通道 %s）：%s"
+                    % (float(seconds), channel or "(自动)", last))
+            time.sleep(0.15)
 
 
 def wait_for_sync(bus, seconds: float, timeout: float = 0.15,
@@ -739,5 +791,6 @@ __all__ = [
     "CONFIG_END", "LEFT_BOOTLOADER_HINT", "BootloaderError", "Bootloader",
     "FirmwareSegment", "load_firmware", "parse_intel_hex", "validate_image",
     "validate_pages", "pages_for", "parse_page_list", "open_bootloader_bus",
-    "wait_for_sync", "enter_bootloader", "erase_config_pages", "upgrade",
+    "open_bootloader_bus_wait", "wait_for_sync", "enter_bootloader",
+    "erase_config_pages", "upgrade",
 ]

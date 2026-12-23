@@ -1,9 +1,12 @@
-// 固件页：CAN OTA（独立适配器）与变砖恢复。
+// 固件页：CAN OTA（独立适配器，或新 OpenBootloader 的控制器 USB-CDC SLCAN 直连）与变砖恢复。
 //
-// ⚠ 控制器进 bootloader 后它自己的 USB CDC 会消失；升级必须用独立的
-//    CANable/适配器接在 CAN 总线上。UI 用显式确认框讲清楚这件事。
+// 直连控制器 USB 时，App→bootloader 和 GO→App 都会让 CDC 断线并重新枚举：
+// 页面等设备回来，通过 getPorts() 取新 SerialPort 句柄重开（旧句柄兜底）；
+// 期间暂时摘下 main 的 onDisconnect，避免它清掉 store 里的 port（升级完成后
+// 还要靠它重连）。独立适配器不断线。
 
 import { el, pickFile, toast, ts } from './dom.js';
+import { reopenSlcan } from '../core/slcan.js';
 import {
 	BOOTLOADER_BITRATE, loadFirmware, pagesFor,
 	recoverLoop, upgradeFirmware, validateImage,
@@ -27,8 +30,8 @@ export function mountFirmware(ctx, root) {
 	const cardUpgrade = el('div', { class: 'card' },
 		el('h3', { text: 'CAN OTA（OpenBootloader）' }),
 		el('p', { class: 'hint' },
-			'需要独立的 CANable/适配器接在 CAN 总线上（500 kbit/s）。'
-			+ '如果当前连接的是控制器自带的 USB SLCAN 口，进 bootloader 时串口会消失，升级必然中断。'
+			'支持独立 CANable/适配器（500 kbit/s），也支持新 OpenBootloader 的 USB-CDC SLCAN 直连：'
+			+ '直连时 App 进 bootloader / GO 回 App 会让串口断线重枚举，页面会自动等同一个串口回来并重开。'
 			+ 'App 区 0x08008000..0x0807BFFF；配置页不会被擦。'),
 		el('div', { class: 'row' }, btnPick, fileLabel),
 		el('div', { class: 'row' },
@@ -102,7 +105,7 @@ export function mountFirmware(ctx, root) {
 		const enter = chkEnter.checked;
 		const text = `即将通过 ${port.describe ? port.describe() : '当前适配器'} 升级：\n\n`
 			+ `${firmware.name}\n${firmware.total} 字节，擦除页 ${firmware.pages.join(',')}\n\n`
-			+ (enter ? 'App 会先进 bootloader（若适配器就是控制器自带的 USB 口，这一步会让串口消失，升级会失败）。\n\n' : '')
+			+ (enter ? 'App 会先进 bootloader（直连控制器 USB 时，串口会短暂消失并在 bootloader 枚举后自动重开）。\n\n' : '')
 			+ '不要断电。继续？';
 		if (!window.confirm(text)) return;
 
@@ -111,17 +114,57 @@ export function mountFirmware(ctx, root) {
 		log.textContent = '';
 		progress.firstChild.style.width = '0%';
 		const originalBitrate = store.state.bitrate;
+		const originalFd = store.state.fd;
 		let bitrateSwitched = false;
 		let upgraded = false;
+
+		// 直连控制器 USB 时，App→bootloader / GO→App 的 CDC 断线重枚举是预期行为。
+		// 这段时间不能让 main 的 onDisconnect 清掉 store.state.port（成功后还要用同一个
+		// 已授权设备重连）；但仍用 subscribeDrop 等「真的掉线了」再继续下一步。
+		const originalOnDisconnect = port.onDisconnect;
+		port.onDisconnect = null;
+		const waitForDrop = (timeoutMs) => new Promise((resolve) => {
+			if (!port.isOpen) { resolve(true); return; }
+			// 演示设备（MockDevicePort）没有 subscribeDrop；独立适配器有但不会断，
+			// 两者都等满超时后按「没掉线」继续。
+			if (typeof port.subscribeDrop !== 'function') {
+				setTimeout(() => resolve(false), timeoutMs);
+				return;
+			}
+			let timer = null;
+			const off = port.subscribeDrop(() => {
+				clearTimeout(timer);
+				off();
+				resolve(true);
+			});
+			timer = setTimeout(() => { off(); resolve(false); }, timeoutMs);
+		});
 		try {
 			if (enter && store.device) {
 				logLine('info', '让 App 进入 bootloader…');
 				await store.device.call('action.enter_bootloader_mode');
-				await new Promise((resolve) => setTimeout(resolve, 900));
+				if (await waitForDrop(1500)) {
+					// 控制器自带的 USB CDC：App 的 SLCAN 口已消失，等 bootloader 的
+					// CDC-SLCAN 重新枚举（新 OpenBootloader 才有），并用 getPorts() 的新句柄打开。
+					logLine('info', '控制器 USB CDC 已断开，等待 bootloader 重新枚举…');
+					await reopenSlcan(port, { bitrate: BOOTLOADER_BITRATE, fd: false, dataBitrate: 5000000 }, {
+						timeoutMs: 8000, intervalMs: 200,
+						onRetry: (attempt) => {
+							if (attempt === 1 || attempt % 8 === 0) logLine('dim', '等待 bootloader 的 USB CDC…');
+						},
+					});
+					logLine('info', `已重新打开 bootloader CDC（${BOOTLOADER_BITRATE / 1000} kbit/s）`);
+				} else {
+					// 独立 CANable/适配器：控制器复位不影响适配器，直接切到 bootloader 速率。
+					logLine('info', `切换到 ${BOOTLOADER_BITRATE / 1000} kbit/s…`);
+					await port.setBitrate(BOOTLOADER_BITRATE);
+					bitrateSwitched = true;
+				}
+			} else {
+				logLine('info', `切换到 ${BOOTLOADER_BITRATE / 1000} kbit/s…`);
+				await port.setBitrate(BOOTLOADER_BITRATE);
+				bitrateSwitched = true;
 			}
-			logLine('info', `切换到 ${BOOTLOADER_BITRATE / 1000} kbit/s…`);
-			await port.setBitrate(BOOTLOADER_BITRATE);
-			bitrateSwitched = true;
 			const result = await upgradeFirmware({
 				port,
 				segments: firmware.segments,
@@ -136,25 +179,40 @@ export function mountFirmware(ctx, root) {
 			});
 			progress.firstChild.style.width = '100%';
 			progressText.textContent = `完成：${result.bytes} 字节，${result.pages.length} 页`;
-			logLine('ok', '升级完成，等待 App 启动…');
-			await new Promise((resolve) => setTimeout(resolve, 1500));
+			logLine('ok', '升级完成，等待 App 重新启动并枚举…');
 			upgraded = true;
-			ctx.reconnect?.();
-			toast('升级完成', 'ok', 8000);
 		} catch (error) {
 			logLine('err', '升级失败：' + error.message);
 			toast('升级失败：' + error.message, 'err', 12000);
 		} finally {
-			// 成功/失败都要还原适配器速率（失败时留在 500 kbit/s 会让后续总线操作
-			// 全部失配，用户还得手动重连）；成功后先还原再重连，失败时同样还原。
-			if (bitrateSwitched) {
-				try {
-					await port.setBitrate(originalBitrate);
-				} catch {
-					logLine('warn', '没能把适配器切回原速率，请手动重连。');
+			if (upgraded) {
+				// 先留一点 App 启动时间（独立适配器一直在，不能等枚举事件）。注意这里
+				// 到 reconnect 成功之前不能恢复 onDisconnect：GO 之后的 CDC 掉线会在
+				// 这 1.5 s 或 reconnect 期间发生，main 的 onDisconnect 会 resetConnection
+				// 把 store.state.port 清掉，ctx.reconnect 就拿不到要重开的 SerialPort
+				// （日志表现就是“固件已写入，但没能自动重连 App”，且立即失败）。
+				await new Promise((resolve) => setTimeout(resolve, 1500));
+				// 独立适配器仍在；直连 USB 时 GO 后 bootloader 断开、App 重新枚举。
+				// reopenSlcan 会取重枚举后的新 SerialPort 句柄（最多 8 s），成功后重新扫描总线。
+				const ok = await ctx.reconnect?.();
+				port.onDisconnect = originalOnDisconnect;
+				if (ok !== false) toast('升级完成，已重新连接 App', 'ok', 8000);
+				else logLine('err', '固件已写入，但没能自动重连 App。请重新点「连接」。');
+			} else {
+				port.onDisconnect = originalOnDisconnect;
+				if (!port.isOpen) {
+					// 直连 USB 在进 bootloader 之后失败：连接已经没了，让 main 恢复未连接 UI。
+					try { originalOnDisconnect?.(); } catch { /* ignore */ }
+					if (!bitrateSwitched) logLine('warn', '串口已断开；重新连接后再试（bootloader 停在 500 kbit/s）。');
+				} else if (bitrateSwitched) {
+					// 失败时不能把独立适配器留在 500 kbit/s，否则后续总线操作全部失配。
+					try {
+						await port.setBitrate(originalBitrate, { fd: originalFd, dataBitrate: originalFd ? 5000000 : 0 });
+					} catch {
+						logLine('warn', '没能把适配器切回原速率，请手动重连。');
+					}
 				}
 			}
-			if (upgraded) ctx.reconnect?.();
 			busy = false;
 			btnUpgrade.disabled = !firmware;
 		}

@@ -80,6 +80,15 @@ def guess_can_channel(interface):
     raise EpError("--interface %s 需要 --channel" % interface)
 
 
+class SlcanDisconnected(EpError):
+    """slcan 串口在收发时断开。
+
+    USB-CDC 的 SLCAN bootloader 执行 GO 后刻意断开 D+（App 立即重新枚举成同
+    一个 COM 口）；Windows usbser 此时会让 in_waiting/read 抛 SerialException
+    （ClearCommError 失败）。上层用它识别「GO 之后的预期重枚举」。
+    """
+
+
 class SlcanBus:
     """CANable/CandleLight 的 slcan 串口协议（Classic + FD）。
 
@@ -135,8 +144,11 @@ class SlcanBus:
         return reply
 
     def send(self, can_id, data, extended=True):
-        self.ser.write((self._frame(can_id, data, extended) + "\r").encode())
-        self.ser.flush()
+        try:
+            self.ser.write((self._frame(can_id, data, extended) + "\r").encode())
+            self.ser.flush()
+        except Exception as exc:
+            raise SlcanDisconnected("slcan 串口在发包时断开: %s" % exc) from exc
 
     def _frame(self, can_id, data, extended=True):
         """-> LAWICEL 命令行。extended=False 是 11-bit 标准帧（bootloader 用）。"""
@@ -200,10 +212,13 @@ class SlcanBus:
                 if frame is not None:
                     return frame
                 continue
-            pending = self.ser.in_waiting
-            if pending:
-                self.buf += self.ser.read(pending)
-                continue
+            try:
+                pending = self.ser.in_waiting
+                if pending:
+                    self.buf += self.ser.read(pending)
+                    continue
+            except Exception as exc:
+                raise SlcanDisconnected("slcan 串口在收包时断开: %s" % exc) from exc
             if time.time() >= end:
                 return None
             time.sleep(0.001)
@@ -621,5 +636,5 @@ def describe_can_bus(link):
     return link.describe()
 
 
-__all__ = ["CanLink", "CanBusManager", "PyCanBus", "SlcanBus",
+__all__ = ["CanLink", "CanBusManager", "PyCanBus", "SlcanBus", "SlcanDisconnected",
            "guess_can_channel", "describe_can_bus", "CAN_MSG_NAMES"]

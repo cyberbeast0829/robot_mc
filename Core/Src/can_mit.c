@@ -17,8 +17,6 @@
 
 #include <string.h>
 
-extern uint32_t _reboot_cookie;
-
 /* LEGACY 协议的所有多字节量都是小端（与 CYBERBEAST 的大端帧不同）。
  * 显式按字节组装，不依赖编译器/主机字节序。 */
 static float legacy_get_f32(const uint8_t *p)
@@ -87,9 +85,10 @@ static void can_mit_rx(const can_frame_t *f, bool from_bridge)
             } else if (special && (f->data[7] == 0xFE)) {
                 update_fsm(&state, ZERO_CMD);
             } else if (special && (f->data[7] == 0xFF)) {
-                __asm volatile ("CPSID I\n\t":::"memory");   // disable interrupts
-                _reboot_cookie = 0xDEADBEEF;
-                NVIC_SystemReset();
+                /* 旧协议的 DFU 特殊命令：不能在控制 ISR 里直接复位。
+                 * 交给主循环，和 action.enter_dfu_mode / 菜单 'd' 走同一条
+                 * 延迟复位路径（先关门极并把六路预驱输入拉低）。 */
+                state.dfu_pending = 1;
             } else {
                 unpack_cmd(f, controller.commands);           // Unpack commands
                 controller.timeout = 0;                       // Reset timeout counter

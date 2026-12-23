@@ -17,7 +17,7 @@ N32H473CE 三相 FOC 固件。只有三份要读的文档，按"你是谁"选一
 
 | 项目 | 当前值 | 设备上怎么读 |
 |---|---|---|
-| 固件 | `1.1.4`（`UNRELEASED=1`，USB CANable/SLCAN 测试版，非正式发布） | `system.fw_version_major/minor/revision` + `system.fw_version_unreleased` |
+| 固件 | `1.1.5`（`UNRELEASED=0`，CANopen/CiA402/S 曲线正式版） | `system.fw_version_major/minor/revision` + `system.fw_version_unreleased` |
 | CANopen EDS | `1.0.0`（`FileVersion=1` / `FileRevision=0`） | 文件头 `[FileInfo]`；与固件 `0x100A` 对照；变更见 `canopen/CHANGELOG.md` |
 | 硬件 | `4.2.89`（CBL89） | `system.hw_version_major/minor/variant` |
 | 序列号 | 每个芯片不同 | `system.serial_number`（64 位，MCU UID） |

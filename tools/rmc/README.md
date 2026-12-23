@@ -23,7 +23,7 @@ pip install "robotmc[plot]"         # 另外装 matplotlib（liveplotter）
 
 直接使用仓库源码时，在
 `tools/rmc` 目录执行 `pip install -e .`，或在仓库根目录执行
-`pip install -e tools/rmc`；已经安装了 0.5.1 或更早版本时必须重装/升级后才会生效。
+`pip install -e tools/rmc`；已经安装了 0.5.2 或更早版本时必须重装/升级后才会生效。
 
 Windows / Linux 都支持。CAN 适配器按后端另需：
 
@@ -81,16 +81,17 @@ CAN OTA + 变砖恢复。界面只有「控制台」（运动 + 监视**并排**
 所以页面一使能就把目标播种成实测位置，并给 ±1°/±10°/±1 圈的相对点动；
 `p_max`/`p_min` 都为 0 表示不限位（界面会明说，不会拿 12.5 rad 冒充行程）。
 
-**只支持 CYBERBEAST**，且 **OTA 必须用独立适配器**
-（进 bootloader 后控制器自己的 USB 会消失）。用途、部署（Nginx/Docker）、
-限制与排障见 [web/README.md](web/README.md)；测试 `make hosttest-web`。
+**只支持 CYBERBEAST**。**新 OpenBootloader（0.6.0 起，USB-CDC SLCAN 虚拟 CAN）
+支持网页直连控制器 USB 做 OTA**；旧 bootloader 或只有 CAN 接口时仍用独立适配器。
+用途、部署（Nginx/Docker）、限制与排障见 [web/README.md](web/README.md)；
+测试 `make hosttest-web`。
 
 ## 交互 shell（odrivetool 风格，多设备）
 
 ```bash
 $ rmc
-rmc 0.5.2 — robot_mc endpoint tool (protocol 2)
-✓ 已连接 m0 | serial=0x0123456789ABCDEF | fw=1.1.4.1 | hw=4.2.89 | slcan COM3，1000000 bit/s（Classic） | 311 endpoints | CRC 0xE087
+rmc 0.6.0 — robot_mc endpoint tool (protocol 2)
+✓ 已连接 m0 | serial=0x0123456789ABCDEF | fw=1.1.5.0 | hw=4.2.89 | slcan COM3，1000000 bit/s（Classic） | 311 endpoints | CRC 0xE087
 m0.<TAB> 补全；输入 help() 查看用法，exit 退出。
 
 >>> m0.config.i_max
@@ -426,7 +427,7 @@ rmc --channel COM7 recover build/robot_mc.bin --wait 60
 | `--no-verify` | 跳过逐块回读（默认校验，不建议关） |
 | `--go-addr A` | 升级后跳转地址，默认 `0x08008000`；`0` = 停在 bootloader |
 | `--no-enter` | 不连 App、不发 `enter_bootloader_mode` |
-| `--wait S` | 等 bootloader 握手的秒数。默认：进过 App 时不等；连不上 App / `--no-enter` 时自动等 15 s（`0` = 不等） |
+| `--wait S` | 等 bootloader 握手的秒数。默认：进过 App 时 slcan 5 s（USB-CDC 重新枚举）、其他接口不等；连不上 App / `--no-enter` 时自动等 15 s（`0` = 不等/只试一次） |
 | `--erase-timeout S` | 擦除 ACK 超时，默认 120 s |
 | `--no-check` | 跳转后不重新连 App 核对 |
 
@@ -439,6 +440,13 @@ rmc --channel COM7 recover build/robot_mc.bin --wait 60
   `sudo ip link set can0 down && sudo ip link set can0 up type can bitrate 500000`；
   App（默认 1 Mbit/s）与 bootloader 速率不同时一条命令切不过去，工具会直接提示分两步：
   `rmc … call action.enter_bootloader_mode` → 改 `ip link` → `rmc … flash … --no-enter`。
+- **USB-CDC SLCAN 直连**（N32 OpenBootloader 的 0.6.0 新固件）：bootloader 自己枚举
+  CDC-SLCAN，沿用 App 的 VID/PID/UID 序列号，Windows 上通常还是同一个 COM 口；App
+  复位后 `rmc` 等它重新枚举再 SYNC（`flash`/`erase-config` 进 bootloader 后默认
+  最多等 5 s，可用 `--wait` 改；`--wait 0` 只试一次）。不接 CANable 也能
+  `rmc flash` / `recover` / `erase-config --bootloader`；`recover --interface slcan`
+  还允许 COM 口尚未出现（上电后才枚举）。bootloader 的 SLCAN 只支持 `S6`
+  (500 kbit/s) 和 11-bit 标准帧。旧 bootloader 仍必须用独立适配器。
 - 镜像必须落在 `0x08008000..0x0807BFFF`，超出范围直接拒绝（bootloader 或配置页
   擦掉就只能用 J-Link 重烧）；`--erase pages` 的手工页表同样只接受 App 区页。
 - `.hex` **保留文件里的段地址**（有空洞也不会压平）；只有在显式给 `--addr` 时才
@@ -604,7 +612,7 @@ python tools/mc_ep.py --can --interface udp_multicast \
 python -m build
 python -m venv .venv-rmc
 .venv-rmc\Scripts\activate            # Linux: source .venv-rmc/bin/activate
-pip install dist/robotmc-0.5.2-py3-none-any.whl   # 版本号按 dist/ 里的实际文件
+pip install dist/robotmc-0.6.0-py3-none-any.whl   # 版本号按 dist/ 里的实际文件
 rmc --version
 ```
 

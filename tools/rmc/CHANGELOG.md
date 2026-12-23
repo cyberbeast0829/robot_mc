@@ -1,5 +1,37 @@
 # 变更记录
 
+## 0.6.0
+
+- **USB-CDC SLCAN 直接升级（N32 OpenBootloader）**：bootloader 也枚举 CDC-only 的
+  SLCAN 虚拟 CAN（沿用 App 的 VID/PID/UID 序列号，Windows 通常是同一个 COM 口）。
+  `rmc flash` / `recover` / `erase-config --bootloader` 和交互 shell 在
+  App→bootloader 复位后等待同一 COM 重新枚举并反复重试 SYNC
+  （`open_bootloader_bus_wait`，flash 进 bootloader 的预算默认 5 s，`recover` 默认 60 s）；
+  不再必须用独立 CANable。物理 CAN 后端与旧 bootloader 用法不变。
+- **GO 后串口断开的容错**：bootloader 发完 GO 的两帧 ACK 后立即跳 App 并重枚举 USB，
+  旧代码在等 `go:start` ACK 时因 COM 句柄失效抛
+  `serial.SerialException: ClearCommError failed (PermissionError(13))`。现在
+  `SlcanBus.recv()/send()` 把串口异常转成 `SlcanDisconnected(EpError)` 并优雅退出，
+  `Bootloader.go()` 把 GO 之后的断开视为已跳转，再由 `_post_flash_check` 重连 App
+  判定升级是否真的成功。（bootloader 侧也修了 GO 前未冲 TX 队列的问题，见
+  `docs/research/usb_ota.md`。）
+- **`--port/--usb` 报错引导**：它们走 App 级接口，不能用于 bootloader 升级，错误
+  提示改为指向 `--interface slcan --channel COMx`。`rmc recover` 的 SLCAN 路径
+  允许 COM 口暂未出现（上电后才枚举）：先打印等待提示，再循环打开 + SYNC。
+- **网页版（`tools/rmc/web`）补齐直连 USB-CDC OTA**：进 bootloader 与 GO 后串口
+  断线重枚举时，用 `navigator.serial.getPorts()` 里同 VID/PID 的新 `SerialPort`
+  句柄（旧句柄兜底）轮询重开（最多 8 s）；Chrome 在重新枚举后旧句柄会永久
+  `open()` 失败，必须换新句柄。GO 后的断开按已跳转处理，成功后自动重连 App
+  并重新扫描；独立 CANable 路径不变。
+- **网页直连 USB 的 `action.reboot` 自动重连**也补上：等待重启/重连期间暂时摘下
+  `onDisconnect`，避免直连 CDC 重枚举时 `store.state.port` 被清空；并检查
+  `ctx.reconnect()` 的返回值，不再失败时也显示“已重连”。
+- **WebSerial 重新枚举句柄选择更安全**：第一轮先试原来的健康句柄（独立 CANable
+  升级后不会被 `getPorts()` 里 VID/PID 相同的控制器 CDC 或其它板抢走），旧句柄
+  失败后才使用新发现的句柄；每轮失败候选会还原 `port.serial`。新增对应单测。
+- 新增回归测试：bootloader 等待打开/重试 SYNC、缺失 SLCAN 通道解析、GO 断开容错、
+  WebSerial 断线重连与 GO 断开容忍。
+
 ## 0.5.2
 
 - **修复 N32 bootloader 重复 SYNC 兼容性**：N32 OpenBootloader 在协议已经检测

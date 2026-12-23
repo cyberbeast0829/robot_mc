@@ -7,6 +7,7 @@
 
 #include "fsm.h"
 #include "usart.h"
+#include "gpio.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -313,10 +314,11 @@ extern uint32_t _reboot_cookie;
 					 * Deliberately only reachable from the menu: 'd' is also the
 					 * setup prefix for KD_MAX, so a global 'd' handler made that
 					 * setting impossible to enter and turned any stray 'd' on the
-					 * serial line into a reboot */
-					__asm volatile ("CPSID I\n\t":::"memory"); // disable interrupts
-					_reboot_cookie = 0xDEADBEEF;
-					NVIC_SystemReset();
+					 * serial line into a reboot.
+					 * 和 'b' 一样只置 pending：由主循环统一关门极、把六路预驱
+					 * 输入拉低，0.5 s 后写 cookie 再复位，避免在菜单里直接复位
+					 * 时预驱引脚还停在 PWM/复用状态 */
+					fsmstate->dfu_pending = 1;
 					break;
 				case BOOTLOADER_CMD:
 					/* 进 0x08000000 的 OpenBootloader（CAN OTA，配置页保留）。
@@ -959,10 +961,14 @@ extern uint32_t _reboot_cookie;
 		 }
 	 }
 
-	 /* endpoint action.reboot / action.enter_dfu_mode / action.enter_bootloader_mode：
+	 /* endpoint action.reboot / action.enter_dfu_mode / action.enter_bootloader_mode
+	  * 以及菜单 'd'/'b'：
 	  * 应答已经发完（调用者已返回）才复位。用控制 ISR 的 loop_count 计时，不在主循环里
-	  * 阻塞。先回菜单：由控制 ISR 走 fsm_enter_state() 把门极关掉，0.5 s 后才真正复位，
-	  * 避免带着 PWM 直接复位（引脚复位成输入，功率级状态不确定）。
+	  * 阻塞。先回菜单：由控制 ISR 走 fsm_enter_state() 把门极关掉，并立即清 ATIM1 的
+	  * MOE、把六路预驱输入（GHS_U/V/W=PA8/9/10，GLS_U/V/W=PB13/14/15）切成 GPIO
+	  * 推挽输出拉低；0.5 s 后才真正复位，避免带着 PWM 或浮空管脚进入 DFU /
+	  * OpenBootloader。reset 之后 Jump_To_BOOT()（DFU）和 OpenBootloader 的
+	  * GPIO_Init 会再次把这六脚拉低（复位会清掉 GPIO 配置）。
 	  *
 	  * reboot_mode = 0（action.reboot）：普通复位，**不动** _reboot_cookie ——
 	  *   正常启动之后它本来就是 42，而 main.c 的 "启动状态不确定就再复位一次"
@@ -975,6 +981,9 @@ extern uint32_t _reboot_cookie;
 	 if(fsmstate->reboot_pending){
 		 fsmstate->reboot_pending = 0;
 		 request_fsm_state(fsmstate, MENU_MODE);
+		 ATIM1->BKDT &= ~(TIM_BKDT_AOEN | TIM_BKDT_MOEN);
+		 controller.gate_drive_enabled = 0;
+		 gate_driver_pins_pull_low();
 		 reboot_mode = 0;
 		 reboot_deadline = (uint32_t)controller.loop_count + REBOOT_DELAY_CYCLES;
 		 reboot_armed = 1;
@@ -982,6 +991,9 @@ extern uint32_t _reboot_cookie;
 	 if(fsmstate->dfu_pending){
 		 fsmstate->dfu_pending = 0;
 		 request_fsm_state(fsmstate, MENU_MODE);
+		 ATIM1->BKDT &= ~(TIM_BKDT_AOEN | TIM_BKDT_MOEN);
+		 controller.gate_drive_enabled = 0;
+		 gate_driver_pins_pull_low();
 		 reboot_mode = 1;
 		 reboot_deadline = (uint32_t)controller.loop_count + REBOOT_DELAY_CYCLES;
 		 reboot_armed = 1;
@@ -990,6 +1002,9 @@ extern uint32_t _reboot_cookie;
 	 if(fsmstate->bootloader_pending){
 		 fsmstate->bootloader_pending = 0;
 		 request_fsm_state(fsmstate, MENU_MODE);
+		 ATIM1->BKDT &= ~(TIM_BKDT_AOEN | TIM_BKDT_MOEN);
+		 controller.gate_drive_enabled = 0;
+		 gate_driver_pins_pull_low();
 		 reboot_mode = 2;
 		 reboot_deadline = (uint32_t)controller.loop_count + REBOOT_DELAY_CYCLES;
 		 reboot_armed = 1;
@@ -1103,4 +1118,3 @@ extern uint32_t _reboot_cookie;
  void enter_motor_mode(void){
 
  }
-

@@ -1,8 +1,11 @@
 // CAN OTA：OpenBootloader 协议（11-bit 标准帧、500 kbit/s、SYNC ID 0x128）。
 // 真源：tools/rmc/rmc/ota.py、tools/blcan.py。
 //
-// ⚠ 升级只能走**独立的** CANable/适配器：控制器一旦进 bootloader，它自己的
-//    USB CDC SLCAN 口就从总线上消失（bootloader 只有 CAN）。
+// 两种拓扑都走这里：
+//   ① 控制器自带的 USB CDC SLCAN（新 OpenBootloader 也枚举 CDC-SLCAN）：进 bootloader
+//      和 GO 回 App 时串口会断线重枚举，由调用方（firmware.js/main.js）用同一个
+//      SerialPort 重新 open；
+//   ② 独立 CANable/适配器：始终在 CAN 总线上，端口不断。
 
 export const FLASH_BASE = 0x08000000;
 export const APP_BASE = 0x08008000;
@@ -321,9 +324,21 @@ export class Bootloader {
 
 	async go(address) {
 		this.flush();
-		await this._send(CMD.GO, u32be(address));
-		await this._expectAck(CMD.GO, 'go:start');
-		await this._expectAck(CMD.GO, 'go:end');
+		try {
+			await this._send(CMD.GO, u32be(address));
+			await this._expectAck(CMD.GO, 'go:start');
+			await this._expectAck(CMD.GO, 'go:end');
+		} catch (error) {
+			// 控制器自带 USB-CDC 的 bootloader：把 GO 的两帧 ACK 发出去后马上断开 D+、
+			// App 重新枚举，最后一帧 ACK 可能在断开窗口里丢掉（Python rmc 对应处理是
+			// SlcanDisconnected 容忍）。只有端口已经关了才按“已跳转”处理；独立适配器
+			// 不会断，超时/NACK 仍然抛错。
+			if (this.port.isOpen === false) {
+				this.log('info', 'GO 后串口已断开（设备重新枚举，视为已跳转）');
+				return;
+			}
+			throw error;
+		}
 	}
 }
 

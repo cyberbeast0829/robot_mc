@@ -52,7 +52,7 @@ typedef struct{
 	volatile uint8_t reset_config_pending;		// restore factory defaults + save (endpoint action.reset_config)
 	volatile uint8_t erase_config_pending;		// erase both config pages (endpoint action.erase_config / CANopen 0x2010 / legacy CONTROL 5)
 	volatile uint8_t reboot_pending;		// reboot after the reply went out (endpoint action.reboot)
-	volatile uint8_t dfu_pending;			// reset into the ROM DFU bootloader after the reply (endpoint action.enter_dfu_mode)
+	volatile uint8_t dfu_pending;			// reset into the ROM DFU bootloader after the reply (endpoint action.enter_dfu_mode / menu 'd' / legacy CAN 0xFF)
 	volatile uint8_t bootloader_pending;		// reset into the OpenBootloader at 0x08000000 (endpoint action.enter_bootloader_mode / menu 'b')
 	volatile uint8_t inertia_pending;		// run the inertia calibration (endpoint action.measure_inertia)
 	volatile uint8_t cogging_pending;		// run the cogging-torque calibration (endpoint action.cogging_calibrate)

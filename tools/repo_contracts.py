@@ -314,6 +314,71 @@ def check_isr_contract() -> list[str]:
     return issues
 
 
+def check_dfu_gate_pins_safe() -> list[str]:
+    """进入 DFU / OpenBootloader 前必须把六路预驱输入主动拉低。"""
+    issues = []
+    hw = strip_c(text("Core/Inc/hw_config.h"))
+    expected = {
+        "GHS_U_Pin": "GPIO_PIN_8",
+        "GHS_V_Pin": "GPIO_PIN_9",
+        "GHS_W_Pin": "GPIO_PIN_10",
+        "GLS_U_Pin": "GPIO_PIN_13",
+        "GLS_V_Pin": "GPIO_PIN_14",
+        "GLS_W_Pin": "GPIO_PIN_15",
+        "GHS_GPIO_Port": "GPIOA",
+        "GLS_U_GPIO_Port": "GPIOB",
+        "GLS_VW_GPIO_Port": "GPIOB",
+    }
+    for name, value in expected.items():
+        match = re.search(
+            r"(?m)^#define\s+" + re.escape(name) + r"\s+(\S+)", hw
+        )
+        if not match or match.group(1) != value:
+            issues.append("gate pin mapping changed: %s (want %s)" % (name, value))
+
+    gpio = strip_c(text("Core/Src/gpio.c"))
+    helper = function_body(gpio, "gate_driver_pins_pull_low")
+    for pin in ("GHS_U_Pin", "GHS_V_Pin", "GHS_W_Pin",
+                "GLS_U_Pin", "GLS_V_Pin", "GLS_W_Pin"):
+        if pin not in helper:
+            issues.append("gate_driver_pins_pull_low does not drive %s" % pin)
+    for token in ("GPIO_MODE_OUTPUT_PP", "GPIO_ResetBits"):
+        if token not in helper:
+            issues.append("gate_driver_pins_pull_low missing %s" % token)
+
+    gpio_init = function_body(gpio, "MX_GPIO_Init")
+    for legacy in ("RM_EN", "MUX1"):
+        if legacy in gpio_init:
+            issues.append("MX_GPIO_Init still touches legacy %s (gate pin)" % legacy)
+    if not re.search(r"\bgate_driver_pins_pull_low\s*\(", gpio_init):
+        issues.append("MX_GPIO_Init does not pull gate pins low before PWM init")
+
+    fsm = strip_c(text("Core/Src/fsm.c"))
+    slow = function_body(fsm, "run_fsm_slow")
+    for flag in ("dfu_pending", "bootloader_pending"):
+        pattern = (
+            r"if\s*\(\s*fsmstate->" + flag
+            + r"\s*\)\s*\{[^{}]*gate_driver_pins_pull_low\s*\("
+        )
+        if not re.search(pattern, slow):
+            issues.append("%s reset path does not pull gate pins low" % flag)
+    if "NVIC_SystemReset" in function_body(fsm, "update_fsm"):
+        issues.append("update_fsm still resets directly (must use pending path)")
+
+    main = strip_c(text("Core/Src/main.c"))
+    if not re.search(
+        r"\bgate_driver_pins_pull_low\s*\(", function_body(main, "Jump_To_BOOT")
+    ):
+        issues.append("Jump_To_BOOT does not pull gate pins low before jumping")
+
+    can_mit = strip_c(text("Core/Src/can_mit.c"))
+    if "NVIC_SystemReset" in can_mit:
+        issues.append("legacy CAN DFU path resets directly from the control ISR")
+    if not re.search(r"state\s*\.\s*dfu_pending\s*=\s*1", can_mit):
+        issues.append("legacy CAN DFU path does not use dfu_pending")
+    return issues
+
+
 def check_flash_ownership() -> list[str]:
     issues = []
     allowed = {"Core/Src/preference_writer.c", "Core/Src/flash_writer.c"}
@@ -602,6 +667,7 @@ CHECKS = {
     "source-parity": check_source_parity,
     "legacy-removed": check_legacy_removed,
     "isr-contract": check_isr_contract,
+    "dfu-gate-pins": check_dfu_gate_pins_safe,
     "flash-ownership": check_flash_ownership,
     "host-tests-wired": check_host_tests_wired,
     "memory-layout": check_memory_layout,

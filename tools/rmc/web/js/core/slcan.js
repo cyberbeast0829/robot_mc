@@ -24,6 +24,7 @@ export class SlcanPort {
 		this.writer = null;
 		this.reading = false;
 		this.open_ = false;
+		this.dropListeners = new Set();
 		this.fd = false;
 		this.bitrate = 1000000;
 		this.dataBitrate = 5000000;
@@ -134,12 +135,27 @@ export class SlcanPort {
 		this.channelAck = false;
 		try { await this.serial.close(); } catch { /* ignore */ }
 		this._closing = false;
-		if (notify && wasOpen && this.onDisconnect) this.onDisconnect();
+		if (notify && wasOpen) {
+			if (this.onDisconnect) this.onDisconnect();
+			for (const fn of [...this.dropListeners]) {
+				try { fn(); } catch { /* ignore */ }
+			}
+		}
 	}
 
 	subscribe(fn) {
 		this.listeners.add(fn);
 		return () => this.listeners.delete(fn);
+	}
+
+	/**
+	 * 订阅「非主动 close」的串口断开（USB CDC 重新枚举）。
+	 * 与 main 使用的单个 onDisconnect 不同，可以多个订阅；OTA 用它等
+	 * bootloader 出现/串口消失（main 仍通过 onDisconnect 清正常 UI）。
+	 */
+	subscribeDrop(fn) {
+		this.dropListeners.add(fn);
+		return () => this.dropListeners.delete(fn);
 	}
 
 	/** 发一帧。写入本身排队（USB 全速 ~1 ms/包），异常向上抛。 */
@@ -306,4 +322,78 @@ export class SlcanPort {
 		if (!this.open_ && !this.reading) return;
 		this._release({ message: '串口已断开' }).catch(() => {});
 	}
+}
+
+/** 两个 SerialPort 是否同一 USB 设备（Web Serial 只暴露 VID/PID，没有序列号）。 */
+function sameUsbDevice(a, b) {
+	return !!a && !!b
+		&& a.usbVendorId !== undefined && a.usbProductId !== undefined
+		&& a.usbVendorId === b.usbVendorId && a.usbProductId === b.usbProductId;
+}
+
+/**
+ * 找「重新枚举后」的新 SerialPort 对象。
+ *
+ * Chrome 的坑：设备断开并重新枚举后，旧 SerialPort 句柄的 open() 会永远抛
+ * NetworkError（"Failed to open serial port"）。即使 VID/PID 相同、Windows 还
+ * 分到同一个 COM 号，也必须从 navigator.serial.getPorts() 拿一个新的、已授权
+ * 的句柄再用；Firefox/普通 USB-UART 可以继续用旧句柄，所以调用方把旧句柄
+ * 作为最后的候选保留。
+ */
+async function freshSerialHandles(cached) {
+	let want = null;
+	try { want = cached.getInfo ? cached.getInfo() : null; } catch { /* ignore */ }
+	if (!sameUsbDevice(want, want)) return [];
+	const serial = globalThis.navigator?.serial;
+	if (!serial || typeof serial.getPorts !== 'function') return [];
+	let granted = [];
+	try { granted = await serial.getPorts(); } catch { return []; }
+	return granted.filter((candidate) => candidate !== cached && sameUsbDevice(candidate.getInfo?.(), want));
+}
+
+/**
+ * 设备复位/USB CDC 重新枚举后重新打开 SLCAN。
+ *
+ * 顺序：第一轮先试原来的句柄——独立 CANable 等健康句柄直接重开成功，不会被
+ * getPorts() 里同 VID/PID 的其它已授权端口（控制器 CDC、另一块板）抢走。
+ * 原句柄失败（Chrome 重新枚举后的旧句柄会永久 open 失败）后，优先尝试
+ * navigator.serial.getPorts() 里同 VID/PID 的新句柄；没有新句柄时仍重试原句柄
+ * （Firefox / 不重枚举的 UART 适配器）。设备重新枚举需要时间，按 timeoutMs
+ * 循环直到 V/S/O 成功。
+ */
+export async function reopenSlcan(port, options, { timeoutMs = 8000, intervalMs = 200, onRetry = () => {} } = {}) {
+	const deadline = Date.now() + timeoutMs;
+	let attempt = 0;
+	let lastError = null;
+	let cachedFailed = false;
+	while (Date.now() < deadline) {
+		attempt += 1;
+		const cached = port.serial;
+		const fresh = await freshSerialHandles(cached);
+		// 第一轮先试健康缓存句柄；它一旦失败，后续轮次只有 fresh 存在时就
+		// 只试 fresh，避免每轮都在 Chrome 的坏句柄上白等一次超时。
+		let candidates;
+		if (!cachedFailed) candidates = [cached, ...fresh];
+		else if (fresh.length) candidates = fresh;
+		else candidates = [cached];
+		for (const candidate of candidates) {
+			try {
+				if (port.isOpen) await port.close();
+				port.serial = candidate;
+				await port.open(options);
+				if (candidate !== cached) port.log('info', 'USB CDC 重新枚举：已换用 navigator.serial.getPorts() 的新 SerialPort 句柄');
+				return;
+			} catch (error) {
+				lastError = error;
+				port.serial = cached;
+				if (candidate === cached) cachedFailed = true;
+			}
+		}
+		onRetry(attempt, lastError);
+		await new Promise((resolve) => setTimeout(resolve, intervalMs));
+	}
+	throw new SlcanError(
+		`等待串口重新枚举超时（${Math.round(timeoutMs / 1000)} s）：`
+		+ `${lastError ? lastError.message : '串口未出现'}（已检查已授权端口的重新枚举）`,
+		'timeout');
 }

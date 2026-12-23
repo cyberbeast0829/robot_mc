@@ -30,9 +30,11 @@ python tools/rmc/web/serve.py --port 8000
 ```
 ① 直连控制器（开发板，只有一根 USB）
    PC 浏览器 ──WebSerial──> 控制器 CDC（config.usb_proto=1，SLCAN 桥） ──CAN──> 本机 + 总线上的其它节点
-   ⚠ 进 bootloader 时这个 CDC 口会消失 → 不能做 OTA
+   ✅ 新 OpenBootloader（USB-CDC SLCAN）可 OTA：App↔bootloader 时串口断线重枚举，
+      页面等设备回来后用新 SerialPort 句柄重开（最多 8 s）。旧 bootloader 的 CDC 不进
+      bootloader，直连仍不能 OTA
 
-② 独立适配器（出货板/现场，OTA 必须用这种）
+② 独立适配器（出货板/现场，最稳；旧/新 bootloader 都可用）
    PC 浏览器 ──WebSerial──> CANable / CandleLight ──CAN──> 控制器（1..127）
    ✅ 适配器不随控制器复位，OTA 可用
 ```
@@ -119,17 +121,27 @@ python tools/rmc/web/serve.py --port 8000
   真正原因：外环和帧格式都是对的（`tests/csp_probe.mjs` 在真机上 +0.05 圈精确走到），
   错的是"目标该填多少"的默认值。
 
-## OTA 的硬限制（务必先读）
+## OTA 注意事项（务必先读）
 
-- 控制器一进 OpenBootloader，它自己的 USB CDC 就从系统里消失，**升级只能通过独立的
-  CANable/适配器**（拓扑②）。UI 会在确认框里说明；如果串口消失了，页面会报错并提示。
+- 两种拓扑都能 OTA：独立 CANable/适配器一直在；**新 OpenBootloader（USB-CDC SLCAN）
+  直连控制器 USB 也可以**。直连时 App→bootloader 与 GO→App 会让串口消失并重新枚举：
+  `firmware.js` 等它回来重开（最多 8 s、每 200 ms 重试）。**Chrome 在重新枚举后旧
+  `SerialPort` 句柄会永久 `open()` 失败**（`Failed to open serial port`），所以
+  `slcan.js` 每轮先取 `navigator.serial.getPorts()` 里同 VID/PID 的新句柄，再回退旧句柄
+  （Firefox/普通 USB-UART）；不需要重新弹权限窗。GO 之后的短暂断线按已跳转处理，
+  成功后自动重连 App 并重新扫描。旧 bootloader
+  在 bootloader 阶段没有 CDC，直连会在中途断开，仍需独立适配器（错误会提示重连）。
+- 页面通过「发出 `action.enter_bootloader_mode` 后 1.5 s 内串口是否掉线」区分拓扑：
+  掉了就是控制器自带 USB CDC（等 bootloader 重枚举、以 500 kbit/s 重新打开同一个
+  SerialPort）；没掉就是独立适配器（照旧切 `S6`）。bootloader 的 SLCAN 只接受 500 kbit/s
+  (`S6`) 和 11-bit 标准帧。
 - 只擦写 App 区（`0x08008000..0x0807BFFF`）；两页配置（参数/零点/标定 LUT）不会被擦。
 - 镜像范围在浏览器里先校验（低于 App 基址或碰到配置页直接拒绝）。
 - 变砖恢复：适配器保持 500 kbit/s 连续发 SYNC，点「开始恢复」后给板子上电/复位。
 - **擦除/写入/回读都会"重新握手 + 重试"**（与 `rmc/ota.py` 的 `_erase_with_retry` /
   `_write_chunk` / `_verify_chunk` 对齐）：台架实测刚进 bootloader 的第一个 erase 经常
   ACK 超时并把 bootloader 踢出升级模式，只重试首次 SYNC 是不够的。擦除失败默认重试 3 次。
-- 升级失败（或中途取消）也会把适配器速率**切回原值**，不会把它留在 500 kbit/s。
+- 升级失败（或中途取消）也会把独立适配器速率**切回原值**，不会把它留在 500 kbit/s。
 
 ## 部署到网站服务器
 
@@ -179,7 +191,7 @@ node tools/rmc/web/tests/real_device_smoke.mjs COM7
 # RAW=1 环境变量可打印原始帧
 ```
 
-上面这台设备的期望输出：`311 个 endpoint，CRC 0xE087`、`fw 1.1.4.1`、`hw 4.2.89`、
+上面这台设备的期望输出：`311 个 endpoint，CRC 0xE087`、`fw 1.1.5.0`、`hw 4.2.89`、
 `config.i_max 12 → 写回 12`、`节点 1：20 帧，心跳 state=1`。
 
 单测写路径（打印收发帧，判断是帧格式还是 ACK 丢了）：
@@ -227,6 +239,8 @@ cd tools/rmc/web && node --test     # 或 make hosttest-web
 - 总线事务队列：并发读不串台、超时、seq 迟到应答、收件箱；
 - 假设备端到端（描述符→读写→动作→备份/恢复→扫描→运动）；
 - OTA：`.bin`/`.hex` 解析、页计算与范围拒绝、对假 bootloader 的完整升级与校验失败路径、变砖恢复；
+- 直连 USB-CDC OTA：掉线后同一个 SerialPort 重开（前几次 open 失败重试）、GO 后串口断开容忍、
+  独立适配器超时仍报错；Chrome 重枚举时旧句柄永远失败 → 必须改从 `getPorts()` 取新句柄；
 - WebSerial 胶水层（内存流模拟）：`V/S8/O` 握手、`T` 帧收发、BEL、断线、FD 的 `Y` 命令、
   **只回 V 的适配器也能打开**；
 - 运动语义：软限位 0/0 时 `loadRanges()` 报告"不限位"，配了限位时按实测报告；
@@ -236,7 +250,8 @@ cd tools/rmc/web && node --test     # 或 make hosttest-web
 真机验收（维护者台架）：先 `node tools/rmc/web/tests/real_device_smoke.mjs COMx` 打通传输，
 `node tools/rmc/web/tests/csv_live_probe.mjs COMx` 验"转着改目标"（使能 → CSV 20 RPM →
 改 -20 RPM → 停止失能），再在网页里读参数树 → 改一个参数并保存 → 监视页曲线 →
-使能后点动几度、CSP 小目标 → 急停 → 用独立 CANable 做一次等价于 `rmc flash` 的网页升级并核对版本。
+使能后点动几度、CSP 小目标 → 急停 → 分别用独立 CANable 和新 OpenBootloader 的控制器
+USB-CDC SLCAN 做一次等价于 `rmc flash` 的网页升级并核对版本。
 
 ## 目录
 
@@ -267,6 +282,6 @@ tests/      *.test.mjs（node:test）+ bridge.py / real_device_smoke.mjs / csv_l
 | 打开页面一片空白、控制台报模块 MIME | 服务器把 `.js/.mjs` 发成了 `text/plain`（Windows 注册表常见）；用 `serve.py` 或按 `deploy/nginx.conf` 配 MIME |
 | CSP 一运行就朝奇怪的方向跑 | 位置是**绝对**的，原点由 `action.zero` 决定；先点「目标=当前位置」或点动按钮，别直接填 0 |
 | 实时参数改了没反应 | 那些端点没有 `require`，改完立即生效；若显示 `EP_ERR_STATE`/错误，读 `<端点>` 确认当前值；`config.gr`/`kt` 这类要求门极关闭 |
-| 升级中途串口消失 | 你连的是控制器自带的 CDC 口；OTA 必须用独立适配器 |
+| 升级中途串口消失 | 旧 OpenBootloader 的 bootloader 没有 CDC，直连请用独立适配器/先用 `rmc flash` 更新 bootloader；新 bootloader 会自动等重枚举（最多 8 s），Chrome 需通过 `getPorts()` 换新 `SerialPort` 句柄（0.6.0 的 `slcan.js` 已处理）；若仍失败看 USB 驱动/是否真为新 bootloader |
 | 急停后不能动 | `FAULT_ESTOP` 是锁存故障：先清故障/复位，再使能 |
 | 静止时速度读数抖 | 正常：那是编码器量化 + 固件测速窗口；用监视页看 `telemetry.velocity` 的统计而不是单点 |

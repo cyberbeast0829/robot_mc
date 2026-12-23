@@ -616,8 +616,17 @@ def build_namespace(session, live_ns):
                 time.sleep(ota.RESET_SETTLE)
             if wait is None:
                 wait = 0.0 if enter else ota.RECOVERY_WAIT
-            bus = ota.open_bootloader_bus(interface, channel, tty_baudrate,
-                                         log=print)
+            if interface == "slcan":
+                # USB-CDC 的 SLCAN 口在 App 复位后会重新枚举：等 COM 回来
+                # 并直接完成 SYNC，而不是只尝试打开一次。
+                seconds = wait if (wait and wait > 0) else (5.0 if enter else 0.0)
+                bus, channel = ota.open_bootloader_bus_wait(
+                    interface, channel, tty_baudrate, seconds,
+                    timeout=0.5, log=print)
+                wait = 0.0
+            else:
+                bus = ota.open_bootloader_bus(interface, channel, tty_baudrate,
+                                              log=print)
             try:
                 if wait and not ota.wait_for_sync(bus, wait, log=print):
                     raise EpError("在 %.0f s 内没有收到 SYNC ACK：确认设备停在 "
@@ -693,10 +702,18 @@ def build_namespace(session, live_ns):
             session.can_manager.close()
             if enter:
                 time.sleep(ota.RESET_SETTLE)
+            given_wait = wait
             if wait is None:
                 wait = 0.0 if enter else ota.RECOVERY_WAIT
-            bus = ota.open_bootloader_bus(interface, channel, tty_baudrate,
-                                         log=print)
+            if interface == "slcan":
+                seconds = given_wait if given_wait is not None else (5.0 if enter else wait)
+                bus, channel = ota.open_bootloader_bus_wait(
+                    interface, channel, tty_baudrate, seconds,
+                    timeout=0.5, log=print)
+                wait = 0.0
+            else:
+                bus = ota.open_bootloader_bus(interface, channel, tty_baudrate,
+                                              log=print)
             try:
                 if wait and not ota.wait_for_sync(bus, wait, log=print):
                     raise EpError("在 %.0f s 内没有收到 SYNC ACK：确认设备停在 "

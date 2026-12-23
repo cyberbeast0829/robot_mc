@@ -165,6 +165,12 @@ export function mountTree(ctx, root) {
 		setQuickBusy(true);
 		setQuickUi({ percent: 'indeterminate', text: '正在重启设备…' });
 		store.log('warn', '重启设备（action.reboot）');
+		// 直连控制器 USB 时，App 重启会让 CDC 断线重枚举。等待/重连期间先摘下
+		// onDisconnect，否则 main 的 resetConnection 会把 store.state.port 清掉，
+		// 下面的 ctx.reconnect() 就没有可重开的 SerialPort 了。
+		const slcan = store.state.port;
+		const originalOnDisconnect = slcan?.onDisconnect;
+		if (slcan) slcan.onDisconnect = null;
 		try {
 			// 设备是"先回应答再复位"，但复位很快，应答可能赶不上 —— 超时也算发出去了
 			await device.call('action.reboot').catch((error) => {
@@ -180,8 +186,12 @@ export function mountTree(ctx, root) {
 			setQuickUi({ percent: 'indeterminate', text: '等待设备启动并重连…' });
 			await new Promise((resolve) => setTimeout(resolve, 2500));
 			if (typeof ctx.reconnect === 'function') {
-				await ctx.reconnect();
-				setQuickUi({ percent: 100, text: '已重连（重新扫描总线）', kind: 'ok' });
+				const reconnected = await ctx.reconnect();
+				if (reconnected === false) {
+					setQuickUi({ percent: 100, text: '重连失败，请重新点「连接」', kind: 'err' });
+				} else {
+					setQuickUi({ percent: 100, text: '已重连（重新扫描总线）', kind: 'ok' });
+				}
 			} else {
 				setQuickUi({ percent: 100, text: '请手动点「连接」', kind: '' });
 			}
@@ -189,6 +199,7 @@ export function mountTree(ctx, root) {
 			setQuickUi({ percent: 100, text: error.message, kind: 'err' });
 			toast('重启失败：' + error.message, 'err', 10000);
 		} finally {
+			if (slcan) slcan.onDisconnect = originalOnDisconnect;
 			setQuickBusy(false);
 		}
 	}

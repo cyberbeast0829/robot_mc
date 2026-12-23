@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { SlcanPort } from '../js/core/slcan.js';
+import { SlcanPort, reopenSlcan } from '../js/core/slcan.js';
 
 function makeFakeSerial(handler) {
 	const encoder = new TextEncoder();
@@ -131,4 +131,81 @@ test('FD 打开时补 Y 命令', async () => {
 	assert.deepEqual(serial.written.map((t) => t.trim()), ['V', 'S8', 'Y5', 'O']);
 	assert.equal(port.describe(), 'SLCAN FD 1000k / 5M');
 	await port.close();
+});
+
+test('掉线后设备重新枚举：同一个 SerialPort 重开，前几次 open 失败会重试', async () => {
+	const serial = makeFakeSerial((text) => (text.trim() === 'V' ? 'V1013\r' : '\r'));
+	const port = new SlcanPort(serial);
+	let drops = 0;
+	port.subscribeDrop(() => { drops++; });
+	await port.open({ bitrate: 1000000 });
+	serial.fail(new Error('device reset'));
+	await new Promise((resolve) => setTimeout(resolve, 30));
+	assert.equal(port.isOpen, false);
+	assert.equal(drops, 1);
+
+	// 模拟 USB 还在枚举：前两次 open 抛错，第三次才出现。
+	let absent = 2;
+	const realOpen = serial.open.bind(serial);
+	serial.open = async function openWhenPresent() {
+		if (absent-- > 0) throw new Error('device not enumerated yet');
+		return realOpen();
+	};
+	const retries = [];
+	await reopenSlcan(port, { bitrate: 500000, fd: false }, {
+		timeoutMs: 2000, intervalMs: 10, onRetry: (attempt) => retries.push(attempt),
+	});
+	assert.equal(port.isOpen, true);
+	assert.deepEqual(retries, [1, 2]);
+	assert.equal(port.bitrate, 500000);
+	assert.deepEqual(serial.written.slice(-3).map((t) => t.trim()), ['V', 'S6', 'O']);
+	await port.close();
+});
+
+test('Chrome 重枚举：旧句柄永远 open 失败时，用 navigator.serial.getPorts() 的新句柄', async () => {
+	const info = { usbVendorId: 0x16d0, usbProductId: 0x117e };
+	const cached = makeFakeSerial((text) => (text.trim() === 'V' ? 'V1013\r' : '\r'));
+	cached.getInfo = () => info;
+	const fresh = makeFakeSerial((text) => (text.trim() === 'V' ? 'V1013\r' : '\r'));
+	fresh.getInfo = () => info;
+	const port = new SlcanPort(cached);
+	await port.open({ bitrate: 1000000 });
+	cached.fail(new Error('The device has been lost.'));
+	await new Promise((resolve) => setTimeout(resolve, 30));
+	assert.equal(port.isOpen, false);
+
+	// Chrome：重新枚举后旧 SerialPort 句柄的 open() 抛 NetworkError 并且永远失败。
+	cached.open = async () => { throw new Error('Failed to execute open: Failed to open serial port.'); };
+	globalThis.navigator.serial = { getPorts: async () => [cached, fresh] };
+	try {
+		await reopenSlcan(port, { bitrate: 500000, fd: false }, { timeoutMs: 1000, intervalMs: 10 });
+		assert.equal(port.isOpen, true);
+		assert.equal(port.serial, fresh, '必须换到 getPorts() 返回的新句柄');
+		assert.equal(port.bitrate, 500000);
+		assert.deepEqual(fresh.written.slice(-3).map((t) => t.trim()), ['V', 'S6', 'O']);
+		await port.close();
+	} finally {
+		delete globalThis.navigator.serial;
+	}
+});
+
+test('健康缓存句柄优先：getPorts() 里另一个同 VID/PID 的已授权端口不会被误选', async () => {
+	const info = { usbVendorId: 0x16d0, usbProductId: 0x117e };
+	const cached = makeFakeSerial((text) => (text.trim() === 'V' ? 'V1013\r' : '\r'));
+	cached.getInfo = () => info;
+	const other = makeFakeSerial((text) => (text.trim() === 'V' ? 'V1013\r' : '\r'));
+	other.getInfo = () => info;
+	const port = new SlcanPort(cached);
+	await port.open({ bitrate: 1000000 });
+	await port.close(); // 独立适配器路径：设备没复位，同一个句柄还能直接重开
+	globalThis.navigator.serial = { getPorts: async () => [other, cached] };
+	try {
+		await reopenSlcan(port, { bitrate: 1000000, fd: false }, { timeoutMs: 1000, intervalMs: 10 });
+		assert.equal(port.serial, cached);
+		assert.equal(port.isOpen, true);
+		assert.equal(other.written.length, 0, '另一个同 VID/PID 的已授权端口不应被打开');
+		await port.close();
+	} finally {
+		delete globalThis.navigator.serial;
+	}
 });

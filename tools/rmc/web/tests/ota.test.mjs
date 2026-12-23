@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-	APP_BASE, APP_END, CMD, OtaError, PAGE_SIZE, loadFirmware, pagesFor,
+	APP_BASE, APP_END, Bootloader, CMD, OtaError, PAGE_SIZE, loadFirmware, pagesFor,
 	parseIntelHex, recoverLoop, upgradeFirmware, validateImage, validatePages,
 } from '../js/core/ota.js';
 import { CyberBus } from '../js/core/bus.js';
@@ -175,4 +175,30 @@ test('bootloader 帧走 11-bit 标准帧', async () => {
 	assert.equal(seen[0].id, 0x128);
 	assert.equal(seen[0].extended, false);
 	boot.close();
+});
+
+test('GO 后控制器 USB CDC 断开按已跳转处理；独立适配器超时仍报错', async () => {
+	const closed = {
+		isOpen: true,
+		sent: [],
+		subscribe() { return () => {}; },
+		sendFrame(id, data) {
+			this.sent.push({ id, data: [...data] });
+			this.isOpen = false; // bootloader 发完 ACK 就断开 D+
+			return Promise.resolve();
+		},
+	};
+	const boot = new Bootloader(closed, { timeout: 30 });
+	await boot.go(APP_BASE); // 不抛错
+	assert.equal(closed.sent[0].id, CMD.GO);
+	boot.close();
+
+	const staysOpen = {
+		isOpen: true,
+		subscribe() { return () => {}; },
+		sendFrame() { return Promise.resolve(); },
+	};
+	const boot2 = new Bootloader(staysOpen, { timeout: 20 });
+	await assert.rejects(() => boot2.go(APP_BASE), /超时/);
+	boot2.close();
 });

@@ -91,6 +91,15 @@ rmc --usb tree         # vendor interface（fibre，两种模式都能用）
 rmc --interface slcan --channel COM3
 ```
 
+> **开发板 USB 直接升级**（2026-12 起的 bootloader）：`rmc --interface slcan
+> --channel COM7 flash <firmware.bin>`（或默认 slcan 自动找口的
+> `rmc flash <firmware.bin>`）。bootloader 只枚举 CDC-SLCAN（虚拟 CAN，不需要
+> Zadig）；App 的 `config.usb_proto` 需为默认的 SLCAN(1)。App 复位后同一个 COM 口会
+> 重新枚举成 bootloader 的 CDC，rmc 等它回来并完成 SYNC 后再按原来的 CAN 协议擦写
+> 校验跳转，结束后 COM 口回到 App。物理 CANable/PCAN 的升级方式不变。
+> 网页版（`tools/rmc/web`）在新 bootloader 下也支持同样的 USB-CDC 直连升级；旧
+> bootloader 在 bootloader 阶段没有 CDC，网页 OTA 仍请用独立 CANable/适配器。
+
 shell 里读写参数的写法：
 
 ```python
@@ -1271,7 +1280,10 @@ rmc --port COM7 call action.enter_dfu_mode
 是同一个动作，区别只是走了 endpoint，脚本里用更方便。
 
 > ⚠ 别在电机还在转的时候用（门极使能时该动作返回状态 6）。跳 DFU 前固件会先
-> 关栅并等 0.5 s，但这不是给"运行中急停"用的——急停请用 `action.idle_mode`。
+> 关栅、把六路预驱输入（GHS_U/V/W=PA8/9/10，GLS_U/V/W=PB13/14/15）拉低
+> 并等 0.5 s，但这不是给"运行中急停"用的——急停请用 `action.idle_mode`。
+> 进 OpenBootloader（`action.enter_bootloader_mode` / 菜单 `b`）前同样会先关门极
+> 并把六路预驱输入拉低，bootloader 运行期间也保持低电平，避免误触发预驱。
 
 回退到旧固件：旧固件不认识新格式，参数回默认值；在旧固件里保存会覆盖配置页，
 再升回来也回不到新格式的值。回退前先备份。

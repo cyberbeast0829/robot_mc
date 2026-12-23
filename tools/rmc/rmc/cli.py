@@ -522,9 +522,9 @@ def _erase_config_via_bootloader(args):
     from .reset import verify_defaults
 
     if _get(args, "port", None) or _get(args, "usb", False):
-        raise EpError("erase-config --bootloader 只走 CAN："
-                      "OpenBootloader 没有 USB/串口通道"
-                      "（用 CANable/PCAN，--interface/--channel 指向它）")
+        raise EpError("erase-config --bootloader 只走 CAN/OpenBootloader 协议："
+                      "--port/--usb 不能用。USB-CDC 升级请用 --interface slcan "
+                      "--channel COMx，或外部 CANable/PCAN")
     log = _flash_log
     kwargs = _flash_kwargs(args)
     _socketcan_guard(args, kwargs, subcommand="erase-config")
@@ -561,8 +561,24 @@ def _erase_config_via_bootloader(args):
             print("若设备是从坏镜像启动的，请现在给板子上电/复位（最多等 %.0f s）"
                   % wait, flush=True)
 
-    bus = ota.open_bootloader_bus(kwargs["interface"], kwargs["channel"],
-                                  kwargs["tty_baudrate"], log=log)
+    if entered and kwargs["interface"] == "slcan":
+        # App→bootloader 复位后 USB-CDC 的 COM 口会短暂消失，重新枚举后
+        # 才回来（同一 VID/PID/序列号 => 同一 COM 口号）。不要只开一次：
+        # 等它回来并直接做 SYNC 探测，避免把旧的 App 句柄交给 upgrade()。
+        seconds = args.wait if args.wait is not None else 5.0
+        try:
+            bus, used_channel = ota.open_bootloader_bus_wait(
+                kwargs["interface"], kwargs["channel"], kwargs["tty_baudrate"],
+                seconds, timeout=kwargs["timeout"], log=log)
+        except EpError as error:
+            print("错误: %s" % error, file=sys.stderr)
+            _recovery_hint(kwargs, None)
+            return 2
+        kwargs["channel"] = used_channel
+        wait = 0.0      # open_bootloader_bus_wait() 已经完成 SYNC
+    else:
+        bus = ota.open_bootloader_bus(kwargs["interface"], kwargs["channel"],
+                                      kwargs["tty_baudrate"], log=log)
     try:
         try:
             if wait > 0:
@@ -1055,8 +1071,10 @@ def _report_result(args, kwargs, result, before):
 
 def cmd_flash(args):
     if _get(args, "port", None) or _get(args, "usb", False):
-        raise EpError("flash 只走 CAN：OpenBootloader 没有 USB/串口通道"
-                      "（用 CANable/PCAN，--interface/--channel 指向它）")
+        raise EpError("flash 只走 CAN/OpenBootloader 协议：--port/--usb 是 App 的"
+                      "CDC endpoint / vendor 帧，不能用于升级。USB-CDC 升级请用"
+                      "默认的 --interface slcan --channel COMx（bootloader 的 CDC "
+                      "内部是 SLCAN 虚拟 CAN），或外部 CANable/PCAN")
     options = _upgrade_options(args)
     log = _flash_log
     kwargs = _flash_kwargs(args)
@@ -1101,8 +1119,24 @@ def cmd_flash(args):
             print("若设备是从坏镜像启动的，请现在给板子上电/复位（最多等 %.0f s）"
                   % wait, flush=True)
 
-    bus = ota.open_bootloader_bus(kwargs["interface"], kwargs["channel"],
-                                  kwargs["tty_baudrate"], log=log)
+    if entered and kwargs["interface"] == "slcan":
+        # App→bootloader 复位后 USB-CDC 的 COM 口会短暂消失，重新枚举后
+        # 才回来（同一 VID/PID/序列号 => 同一 COM 口号）。不要只开一次：
+        # 等它回来并直接做 SYNC 探测，避免把旧的 App 句柄交给 upgrade()。
+        seconds = args.wait if args.wait is not None else 5.0
+        try:
+            bus, used_channel = ota.open_bootloader_bus_wait(
+                kwargs["interface"], kwargs["channel"], kwargs["tty_baudrate"],
+                seconds, timeout=kwargs["timeout"], log=log)
+        except EpError as error:
+            print("错误: %s" % error, file=sys.stderr)
+            _recovery_hint(kwargs, args.firmware)
+            return 2
+        kwargs["channel"] = used_channel
+        wait = 0.0      # open_bootloader_bus_wait() 已经完成 SYNC
+    else:
+        bus = ota.open_bootloader_bus(kwargs["interface"], kwargs["channel"],
+                                      kwargs["tty_baudrate"], log=log)
     try:
         try:
             if wait > 0:
@@ -1120,24 +1154,46 @@ def cmd_flash(args):
 def cmd_recover(args):
     """变砖恢复：不连 App，直接按 500 kbit/s 持续发 SYNC，可选随即刷机。"""
     if _get(args, "port", None) or _get(args, "usb", False):
-        raise EpError("recover 只走 CAN：OpenBootloader 没有 USB/串口通道"
-                      "（用 CANable/PCAN，--interface/--channel 指向它）")
+        raise EpError("recover 只走 CAN/OpenBootloader 协议：--port/--usb 不能用。"
+                      "USB-CDC 升级请用默认的 --interface slcan --channel COMx，"
+                      "或外部 CANable/PCAN")
     options = _upgrade_options(args)
     log = _flash_log
-    kwargs = _flash_kwargs(args)
-    print("恢复模式：适配器直接按 bootloader 的 500 kbit/s 打开（不连 App）。",
-          flush=True)
-    bus = ota.open_bootloader_bus(kwargs["interface"], kwargs["channel"],
-                                  kwargs["tty_baudrate"], log=log)
-    try:
-        print("请在提示时给板子上电/复位（bootloader 每次复位只有 200 ms 握手窗口）。",
-              flush=True)
+    kwargs = _flash_connection_kwargs(args)
+    if kwargs["interface"] == "slcan":
+        # 允许 --channel 未指定：bootloader 还在上电/枚举时先等等这个
+        # SLCAN COM 口出现，出现后再按 500 kbit/s 打开并握手。
+        if args.channel:
+            kwargs["channel"] = args.channel
+        print("恢复模式：等待 SLCAN 串口出现并按 500 kbit/s 握手；"
+              "请在此期间给板子上电/复位。", flush=True)
         try:
-            _wait_for_bootloader(bus, args.wait, log)
+            bus, used_channel = ota.open_bootloader_bus_wait(
+                kwargs["interface"], kwargs["channel"], kwargs["tty_baudrate"],
+                args.wait, timeout=kwargs["timeout"], log=log)
         except EpError as error:
             print("错误: %s" % error, file=sys.stderr)
             _recovery_hint(kwargs, args.firmware)
             return 2
+        kwargs["channel"] = used_channel
+        synced = True
+    else:
+        kwargs = _flash_kwargs(args)
+        print("恢复模式：适配器直接按 bootloader 的 500 kbit/s 打开（不连 App）。",
+              flush=True)
+        bus = ota.open_bootloader_bus(kwargs["interface"], kwargs["channel"],
+                                      kwargs["tty_baudrate"], log=log)
+        synced = False
+    try:
+        if not synced:
+            print("请在提示时给板子上电/复位（bootloader 每次复位只有 200 ms 握手窗口）。",
+                  flush=True)
+            try:
+                _wait_for_bootloader(bus, args.wait, log)
+            except EpError as error:
+                print("错误: %s" % error, file=sys.stderr)
+                _recovery_hint(kwargs, args.firmware)
+                return 2
         if args.firmware is None:
             print("bootloader 已接管。接着用 `rmc flash <固件> --no-enter`"
                   "（或 `rmc recover <固件>`）写入；设备不会自己跳回 App。")
