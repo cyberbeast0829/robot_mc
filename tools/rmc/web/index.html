@@ -9,6 +9,7 @@
 <body>
 <header class="topbar">
 	<div class="brand">robot_mc<span>web</span></div>
+	<button id="btn-sidebar" class="ghost tiny" title="显示/隐藏总线节点侧栏" aria-controls="node-side" aria-expanded="false">节点栏</button>
 	<div class="connbar">
 		<button id="btn-connect" class="primary" title="仅支持 CANable / SLCAN 适配器（WebSerial）">连接</button>
 		<select id="sel-bitrate" title="CAN 速率（必须等于 config.can_baud）">
@@ -31,7 +32,7 @@
 </header>
 
 <main>
-	<aside class="side">
+	<aside class="side" id="node-side">
 		<h2>总线节点</h2>
 		<ul id="node-list" class="nodes"></ul>
 		<div id="node-detail" class="node-detail"></div>

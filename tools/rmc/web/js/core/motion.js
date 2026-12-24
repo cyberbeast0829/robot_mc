@@ -1,10 +1,10 @@
-// 运动控制：CYBERBEAST 的 CSP / CSV / TORQUE / CURRENT 帧 + 使能/急停 + 反馈解码。
+// 运动控制：CYBERBEAST 的 MIT / CSP / CSV / TORQUE / CURRENT 帧 + 使能/急停 + 反馈解码。
 // 单位（与固件、rmc 一致）：
 //   位置 deg（输出轴）、速度 RPM（输出轴）、转矩 N·m（输出轴）、电流 A（电机端）
 
 import {
 	CB_MSG, CB_PRI, CB_MIT_POS_MAX, MODE_NAMES,
-	packCsp, packCsv, packCurrent, packTorque, unpackHeartbeat, unpackMitRsp,
+	packCsp, packCsv, packCurrent, packMitCmd, packTorque, unpackHeartbeat, unpackMitRsp,
 	errorFlagsText,
 } from './cb.js';
 
@@ -20,6 +20,9 @@ export const INPUT_MODES = [
  * CSP 只接受 1/3/5/10（直通/位置滤波/梯形轨迹/S 曲线），默认 3；
  * CSV 只接受 1/2（直通/速度斜坡），默认 2；
  * 转矩/电流只接受 1/6（直通/力矩斜坡），默认 6。
+ * MIT（0x00）只接受 1/6/9（直通 / 力矩斜坡 / MIT 直通），默认 9；在阻抗模式下
+ * 位置/速度设定由帧直接写入 controller，input_mode 只影响 t_ff 的斜坡，所以 6
+ *（配 torque_ramp_rate）也保留可用。
  *
  * 理由：CSP 的设定值必须经位置环（滤波/轨迹）才有意义；CSV 靠 VEL_RAMP 做斜率；
  * 力矩/电流没有位置/速度设定值，配 VEL_RAMP / POS_FILTER 只会让指令滞后一拍。
@@ -29,6 +32,7 @@ export const INPUT_MODE_RULES = {
 	csv: { allow: [1, 2], fallback: 2 },
 	torque: { allow: [1, 6], fallback: 6 },
 	current: { allow: [1, 6], fallback: 6 },
+	mit: { allow: [1, 6, 9], fallback: 9 },
 };
 
 export const INPUT_MODE_LABEL = Object.fromEntries(INPUT_MODES.map(([value, text]) => [value, text]));
@@ -46,14 +50,29 @@ export function pickInputMode(controlMode, currentInputMode) {
 }
 
 const EMPTY = new Uint8Array(0);
+const MEASURED_POSITION_TTL_MS = 300;
+
+/** MIT 0x00 的 p_des 只能表示 ±posMax；超范围的绝对值会被 16 位编码静默夹紧。 */
+export function isMitPositionInRange(posRad, posMaxRad) {
+	const p = Number(posRad);
+	const max = Number(posMaxRad);
+	return Number.isFinite(p) && Number.isFinite(max) && max > 0 && Math.abs(p) <= max + 1e-9;
+}
 
 export class MotionSession {
 	constructor(bus, node, { log = () => {} } = {}) {
 		this.bus = bus;
 		this.node = node;
 		this.log = log;
-		this.ranges = { posMax: CB_MIT_POS_MAX, velMax: 30, kpMax: 500, kdMax: 5, tauMax: 5, curMax: 12 };
+		this.ranges = {
+			posMax: CB_MIT_POS_MAX, velMax: 30, mitVelMax: 30,
+			kpMax: 500, kdMax: 5, tauMax: 5, curMax: 12,
+		};
 		this.last = { rsp: null, heartbeat: null, ts: 0, rspTs: 0, hbTs: 0 };
+		// 无饱和的绝对位置（输出轴 rad）。MIT 0x00 响应的 16 位位置字段只有
+		// ±posMax（p_max=0 时 ±12.5 rad），转几圈就会饱和；telemetry.position
+		// 是 float32 多圈位置，由界面以 100 ms 频率读到后覆盖这里。
+		this.measuredPosition = { rad: NaN, ts: 0 };
 		this.timer = null;
 		this.enabled = false;
 		this.off = bus.subscribe((fields, data) => this._onFrame(fields, data));
@@ -77,33 +96,52 @@ export class MotionSession {
 	}
 
 	async loadRanges(device) {
-		const read = async (name, fallback) => {
+		const readRaw = async (name, fallback) => {
 			if (!device.byName.has(name)) return fallback;
 			try {
 				const value = Number(await device.read(name));
-				return Number.isFinite(value) && value !== 0 ? value : fallback;
+				return Number.isFinite(value) ? value : fallback;
 			} catch {
 				return fallback;
 			}
 		};
-		const pMax = await read('config.p_max', 0);
-		const pMin = await read('config.p_min', 0);
-		const vMax = await read('config.v_max', 30);
-		const iMax = await read('config.i_max', 12);
-		const gr = await read('config.gr', 1);
+		const pMax = await readRaw('config.p_max', 0);
+		const pMin = await readRaw('config.p_min', 0);
+		const vMaxRaw = await readRaw('config.v_max', 30);
+		const iMaxRaw = await readRaw('config.i_max', 12);
+		const grRaw = await readRaw('config.gr', 1);
+		const ktRaw = await readRaw('config.kt', 0);
+		const kpMaxRaw = await readRaw('config.kp_max', 500);
+		const kdMaxRaw = await readRaw('config.kd_max', 5);
+		const tauMaxRaw = await readRaw('config.mit_tau_max', 5);
+		const iMax = iMaxRaw > 0 ? iMaxRaw : 12;
+		const gr = grRaw > 0 ? grRaw : 1;
+		const kt = ktRaw > 0 ? ktRaw : 0;
+		const vMax = vMaxRaw > 0 ? vMaxRaw : 30;
+		const kpMax = kpMaxRaw > 0 ? kpMaxRaw : 1;
+		const kdMax = kdMaxRaw > 0 ? kdMaxRaw : 1;
+		// config.mit_tau_max = 0 时固件 TORQUE_FS 退回 I_MAX*KT*GR，不能拿 5 当满量程。
+		const tauFallback = iMax * kt * gr;
+		const tauMax = tauMaxRaw > 0 ? tauMaxRaw : (tauFallback > 0 ? tauFallback : 1);
 		this.ranges = {
 			posMax: pMax > 0 ? pMax : CB_MIT_POS_MAX,
 			posMin: pMin,
 			posLimited: pMax > pMin,
 			velMax: vMax > 0 ? vMax : 30,
-			kpMax: await read('config.kp_max', 500),
-			kdMax: await read('config.kd_max', 5),
-			tauMax: await read('config.mit_tau_max', 5),
+			mitVelMax: vMaxRaw > 0 ? vMaxRaw : 1,
+			kpMax,
+			kdMax,
+			tauMax,
 			curMax: iMax * gr,
 			iMax,
 			gr,
+			kt,
 		};
 		this.ranges.gr = gr;
+		// 读配置前到达的心跳/MIT 响应是用旧的（可能还没读到 gr 的）量程解的；
+		// 不保留这些缓存，否则紧接着的 seedTarget 会把“未除 GR 的电机端圈数”
+		// 当成输出轴位置（例如 GR=9 时 0.6 圈而不是 0.0667 圈）。
+		this.last = { rsp: null, heartbeat: null, ts: 0, rspTs: 0, hbTs: 0 };
 		// 位置量程：p_max/p_min 都是 0（或 p_max <= p_min）表示**不限位**，
 		// 这里不能拿 CB_MIT_POS_MAX 冒充行程（那会让用户以为 ±1.99 圈是限位）。
 		const posText = this.ranges.posLimited
@@ -114,14 +152,31 @@ export class MotionSession {
 		return this.ranges;
 	}
 
+	setMeasuredPosition(posRad) {
+		const value = Number(posRad);
+		if (Number.isFinite(value)) {
+			this.measuredPosition = { rad: value, ts: Date.now() };
+		}
+	}
+
+	/** 新鲜的无饱和绝对位置；超时返回 NaN，安全路径不得拿过期位置当当前位置。 */
+	getMeasuredPosition(maxAgeMs = MEASURED_POSITION_TTL_MS) {
+		const age = Date.now() - this.measuredPosition.ts;
+		return age >= 0 && age <= maxAgeMs ? this.measuredPosition.rad : NaN;
+	}
+
 	status() {
 		const rsp = this.last.rsp;
 		const hb = this.last.heartbeat;
 		const age = this.last.ts ? (Date.now() - this.last.ts) / 1000 : Infinity;
+		const measured = this.getMeasuredPosition();
 		if (rsp && age < 1) {
+			const posStale = !Number.isFinite(measured) && !!rsp.posClipped;
 			return {
 				alive: true, mode: MODE_NAMES[rsp.mode] || rsp.mode,
-				posRad: rsp.pos, velRpm: rsp.vel * 60 / (2 * Math.PI),
+				posRad: Number.isFinite(measured) ? measured : (rsp.posClipped ? NaN : rsp.pos),
+				posStale,
+				velRpm: rsp.vel * 60 / (2 * Math.PI),
 				current: rsp.current, err: rsp.errName, motTemp: rsp.motTemp, mosTemp: rsp.mosTemp,
 			};
 		}
@@ -130,15 +185,18 @@ export class MotionSession {
 			const axis = hb.axisState === 8 ? 'closed_loop'
 				: hb.axisState === 4 ? 'calibrating' : 'idle';
 			const ctrl = MODE_NAMES[hb.controlMode];
+			const posStale = !Number.isFinite(measured) && !!hb.posClipped;
 			return {
 				alive: true,
 				mode: ctrl && axis === 'closed_loop' ? ctrl : axis,
-				posRad: hb.pos, velRpm: hb.vel * 60 / (2 * Math.PI),
+				posRad: Number.isFinite(measured) ? measured : (hb.posClipped ? NaN : hb.pos),
+				posStale,
+				velRpm: hb.vel * 60 / (2 * Math.PI),
 				current: hb.current, err: errorFlagsText(hb.errFlags),
 				motTemp: hb.motTemp, mosTemp: hb.mosTemp ?? NaN, axisState: hb.axisState,
 			};
 		}
-		return { alive: false, mode: '—', posRad: NaN, velRpm: NaN, current: NaN, err: '—' };
+		return { alive: false, mode: '—', posRad: NaN, posStale: false, velRpm: NaN, current: NaN, err: '—' };
 	}
 
 	async clearErrors() {
@@ -288,6 +346,17 @@ export class MotionSession {
 			return this.bus.sendNow(CB_MSG.CURRENT, this.node, packCurrent(Number(target.currentA) || 0), {
 				priority: CB_PRI.CTRL,
 			});
+		case 'mit': {
+			const posRad = (target.positionRev === undefined ? 0 : Number(target.positionRev)) * 2 * Math.PI;
+			return this.bus.sendNow(CB_MSG.MIT, this.node, packMitCmd(
+				this.ranges,
+				posRad,
+				target.mitVelocityRad ?? 0,
+				target.mitKp ?? 0,
+				target.mitKd ?? 0,
+				target.mitTorqueNm ?? 0,
+			), { priority: CB_PRI.CTRL });
+		}
 		default:
 			throw new Error('未知模式 ' + target.mode);
 		}
