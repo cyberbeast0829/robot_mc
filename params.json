@@ -187,6 +187,18 @@
       "default": 20.0
     },
     {
+      "name": "config.pos_deadband",
+      "type": "float",
+      "access": "rw",
+      "ref": "POS_DEADBAND",
+      "min": 0.0,
+      "max": 0.01,
+      "unit": "rad",
+      "brief": "CSP 到位保持死区（输出轴 rad，0 = 关闭）：当 |位置误差| < 该值、且位置前馈和实测速度都接近零时冻结位置环输出；误差超过 2×该值或出现新的位置前馈时恢复跟踪。用于抑制到位后的位置环/速度环极限环，不影响移动中的 CSP 轨迹；默认 0.0005 rad（约 0.029°）",
+      "persist": true,
+      "default": 0.0
+    },
+    {
       "name": "config.vel_gain",
       "type": "float",
       "access": "rw",

@@ -19,7 +19,7 @@ N32H473CE 三相 FOC 固件。只有三份要读的文档，按"你是谁"选一
 |---|---|---|
 | 固件 | `1.1.6`（`UNRELEASED=0`） | `system.fw_version_major/minor/revision` + `system.fw_version_unreleased` |
 | CANopen EDS | `1.0.0`（`FileVersion=1` / `FileRevision=0`） | 文件头 `[FileInfo]`；与固件 `0x100A` 对照；变更见 `canopen/CHANGELOG.md` |
-| 硬件 | `4.2.98`（CBL98） | `system.hw_version_major/minor/variant` |
+| 硬件 | `4.2.97`（CBL97） | `system.hw_version_major/minor/variant` |
 | 序列号 | 每个芯片不同 | `system.serial_number`（64 位，MCU UID） |
 | endpoint 协议 | `2` | endpoint 0 的版本探测（偏移 `0xFFFFFFFF`） |
 | 配置记录 schema | `2` | `system.config_schema` |
