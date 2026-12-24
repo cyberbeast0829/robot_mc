@@ -27,6 +27,7 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.kp_max` | 12 | float | rw |  | ≥ 0.0 | 500.0 | 是 | 位置增益上限 |
 | `config.kd_max` | 13 | float | rw |  | ≥ 0.0 | 5.0 | 是 | 速度增益上限 |
 | `config.pos_gain` | 136 | float | rw | (rad/s)/rad | 0.0 .. 1000.0 | 15.0 | 是 | CSP 位置环 P 增益（输出轴）。位置误差 × 该值 = 速度指令；0 表示位置环只剩帧间前馈（要完全关闭请把 pos_ff_gain 也设 0）。默认 15（ω_c/30；2026-12-17 台架 CBA05、GR 36 按 action.tune_gains 得出） |
+| `config.pos_deadband` | 325 | float | rw | rad | 0.0 .. 0.01 | 0.0005 | 是 | CSP 到位保持死区（输出轴 rad，0 = 关闭）：当 \|位置误差\| < 该值、且位置前馈和实测速度都接近零时冻结位置环输出；误差超过 2×该值或出现新的位置前馈时恢复跟踪。用于抑制到位后的位置环/速度环极限环，不影响移动中的 CSP 轨迹；默认 0.0005 rad（约 0.029°） |
 | `config.vel_gain` | 137 | float | rw | A/(rad/s) | 0.0 .. 2000.0 | 11.982 | 是 | CSV/CSP 速度环 P 增益（电机端安培 / 输出轴角速度）；0 时速度环只剩积分器（要完全关闭请把 vel_integrator_gain 也设 0）。默认 11.982 按 action.tune_gains（CBA05、GR 36、ω_c 450、tune_margin 2.33168）得出；低速 1 RPM 需要比纯惯量公式更硬的环才能压住 stick-slip |
 | `config.vel_integrator_gain` | 138 | float | rw | A/(rad/s)/s | 0.0 .. 200000.0 | 215.676 | 是 | 速度环 I 增益；消掉重力/摩擦下的稳态速度误差（抗饱和：输出限幅时积分按 0.99 衰减）。默认 = vel_gain×18（ω_i ≈ 18 rad/s，再大低速会 stick-slip） |
 | `config.pos_ff_gain` | 139 | float | rw |  | 0.0 .. 2.0 | 1.0 | 是 | CSP 帧间速度前馈系数（指令差分的比例）；1.0 = 全前馈，0 = 关闭 |

@@ -149,6 +149,7 @@ typedef struct{
      * （p_des 变化）或关节自己回到界内后恢复跟踪。 */
     uint8_t pos_hold;                                       // 1 = 界外冻结中
     float pos_hold_des;                                     // 冻结时的 p_des 快照（判“新目标”）
+    uint8_t pos_deadband_hold;                              // CSP 到位保持死区内（config.pos_deadband）
 
     /* ---- 输入整形（config.input_mode；见 motion_law.h / motion.c）----
      * POS_FILTER / TRAP_TRAJ 产生 (位置, 速度) 设定给位置环跟踪；

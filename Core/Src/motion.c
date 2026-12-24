@@ -62,6 +62,12 @@
  * 0.02 远低于 1 RPM（0.105 rad/s），不影响 1 RPM 的低速抑振。 */
 #define DITHER_V_MIN			0.02f
 
+/* CSP 到位保持死区的速度条件。位置误差进入 config.pos_deadband 后，只有
+ * 位置前馈和实测速度都接近零才冻结位置环；否则正常跟踪。前馈门限同时
+ * 保证连续 CSP 轨迹/帧间前馈不会被死区吃掉。 */
+#define POS_DEADBAND_VFF_MAX	0.005f		/* 约 0.05 RPM，低于它才允许进入保持 */
+#define POS_DEADBAND_VMEAS_MAX	0.05f
+
 /* GR 可以在运行期改（config.gr），所以每拍重算；非法值退化为 1，
  * 免得除零把速度反馈变成 inf 灌进电流环 */
 static float inv_gear_ratio(void)
@@ -144,6 +150,7 @@ static void motion_seed(ControllerStruct *controller, const EncoderStruct *encod
 	 * 例如限位 0..10、当前 15、目标 12）——那是明确指令，直接跟踪。
 	 * 主站给新目标、或关节自己回到界内后解除。 */
 	controller->pos_hold = 0;
+	controller->pos_deadband_hold = 0;
 	if (controller->ctrl_mode == CTRL_POSITION) {
 		float p_out = encoder->angle_multiturn * inv_gr;
 		if (ml_pos_outside(p_out, P_MIN, P_MAX)
@@ -427,6 +434,7 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 			 * 仍跑速度环，所以关节会稳在当前设定点上，而不是卸力 */
 			controller->pos_err = 0.0f;
 			controller->pos_fault_t = 0.0f;
+			controller->pos_deadband_hold = 0;
 		} else if ((controller->ctrl_mode == CTRL_POSITION) && controller->pos_update) {
 			const float p_meas = encoder->angle_multiturn * inv_gr;
 
@@ -454,6 +462,7 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 				 * 冻结不是"跟随失败"，所以不参与 FAULT_POS 判定 */
 				controller->pos_err = 0.0f;
 				controller->pos_fault_t = 0.0f;
+				controller->pos_deadband_hold = 0;
 				controller->v_target = 0.0f;
 			} else {
 				/* 软限位：界内钳到 [P_MIN,P_MAX]；界外放宽到当前位置这一侧
@@ -505,9 +514,36 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 				}
 
 				float pos_err = p_track - p_meas;
-				float v_cmd = ml_pos_p(POS_GAIN, POS_FF_GAIN, pos_err, v_ff);
+				float v_cmd;
+				const float db = POS_DEADBAND;
+				if (db > 0.0f) {
+					uint8_t dead_hold = controller->pos_deadband_hold;
+					if (dead_hold) {
+						/* 误差超过 2× 死区或有新的位置前馈时恢复跟踪 */
+						if (fabsf(pos_err) > 2.0f * db
+						    || fabsf(v_ff) > POS_DEADBAND_VFF_MAX) {
+							dead_hold = 0;
+						}
+					} else if (fabsf(pos_err) < db
+					           && fabsf(v_ff) < POS_DEADBAND_VFF_MAX
+					           && fabsf(v_meas) < POS_DEADBAND_VMEAS_MAX) {
+						/* 到位且基本停稳：进入死区保持，位置环输出清零。
+						 * 解除条件是 2× 死区的迟滞，避免在边界上来回切。 */
+						dead_hold = 1;
+					}
+					controller->pos_deadband_hold = dead_hold;
+					if (dead_hold) {
+						v_cmd = 0.0f;
+					} else {
+						v_cmd = ml_pos_p(POS_GAIN, POS_FF_GAIN, pos_err, v_ff);
+					}
+				} else {
+					controller->pos_deadband_hold = 0;
+					v_cmd = ml_pos_p(POS_GAIN, POS_FF_GAIN, pos_err, v_ff);
+				}
 
 				controller->pos_err = pos_err;
+				if (controller->pos_deadband_hold) { controller->pos_fault_t = 0.0f; }
 				/* config.enable_vel_limit 关掉时不再夹取（帧内的 vel_limit 也不生效） */
 				controller->v_target = VEL_LIMIT_EN ? ml_clampf(v_cmd, -v_lim, v_lim) : v_cmd;
 
@@ -521,6 +557,7 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 		} else if (controller->ctrl_mode == CTRL_VELOCITY) {
 			controller->pos_err = 0.0f;
 			controller->pos_fault_t = 0.0f;
+			controller->pos_deadband_hold = 0;
 			controller->v_target = VEL_LIMIT_EN
 			                       ? ml_clampf(controller->v_des, V_MIN, V_MAX)
 			                       : controller->v_des;
