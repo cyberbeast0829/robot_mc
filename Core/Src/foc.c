@@ -1134,6 +1134,7 @@ void zero_commands(ControllerStruct * controller){
 	 * 重新判断（见 motion_seed） */
 	controller->pos_hold = 0;
 	controller->pos_hold_des = 0;
+	controller->pos_deadband_hold = 0;
 
 	/* 正在跑的惯量标定必须中止：离开 MOTOR_MODE 后 motion_control() 不再被调用，
 	 * 状态会停在半路，下次进电机模式时从半个台阶"续跑"，测出来的 J 是错的 */

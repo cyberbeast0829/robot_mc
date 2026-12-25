@@ -238,6 +238,64 @@ export function packCurrent(ampsMotor) {
 	return new Uint8Array(dv.buffer);
 }
 
+/**
+ * MIT 帧的量程归一化。`config.v_max` 为 0 时固件 cb_mit_range 用 1.0 而不是
+ * CSV/位置模式那套回退 30；`mitVelMax` 由 loadRanges 单独保留这个线上量程。
+ */
+function mitRanges(ranges) {
+	const num = (value, fallback) => {
+		const n = Number(value);
+		return Number.isFinite(n) && n > 0 ? n : fallback;
+	};
+	const vel = ranges && ranges.mitVelMax !== undefined ? ranges.mitVelMax : ranges?.velMax;
+	return {
+		posMax: num(ranges?.posMax, CB_MIT_POS_MAX),
+		velMax: num(vel, 1),
+		kpMax: num(ranges?.kpMax, 1),
+		kdMax: num(ranges?.kdMax, 1),
+		tauMax: num(ranges?.tauMax, 1),
+		curMax: num(ranges?.curMax, 1),
+	};
+}
+
+/** MIT 8 字节命令（大端位域）；与固件 cb_mit_unpack_cmd 逐位对齐。 */
+export function packMitCmd(ranges, pos, vel = 0, kp = 0, kd = 0, tau = 0) {
+	const r = mitRanges(ranges);
+	const values = [pos, vel, kp, kd, tau].map(Number);
+	if (!values.every(Number.isFinite)) throw new Error('MIT 命令包含 NaN/Inf');
+	const [p, v, kpVal, kdVal, t] = values;
+	const p_i = floatToUint(p, -r.posMax, r.posMax, 16);
+	const v_i = floatToUint(v, -r.velMax, r.velMax, 12);
+	const kp_i = floatToUint(kpVal, 0, r.kpMax, 12);
+	const kd_i = floatToUint(kdVal, 0, r.kdMax, 12);
+	const t_i = floatToUint(t, -r.tauMax, r.tauMax, 12);
+	return Uint8Array.of(
+		(p_i >> 8) & 0xff, p_i & 0xff,
+		(v_i >> 4) & 0xff, ((v_i & 0x0f) << 4) | ((kp_i >> 8) & 0x0f),
+		kp_i & 0xff,
+		(kd_i >> 4) & 0xff, ((kd_i & 0x0f) << 4) | ((t_i >> 8) & 0x0f),
+		t_i & 0xff,
+	);
+}
+
+/** MIT 命令解码（假设备及位级测试用；与 Python unpack_mit_cmd 对应）。 */
+export function unpackMitCmd(data, ranges) {
+	if (!data || data.length < 8) throw new Error('MIT 命令需要 8 字节');
+	const r = mitRanges(ranges);
+	const p_i = (data[0] << 8) | data[1];
+	const v_i = (data[2] << 4) | (data[3] >> 4);
+	const kp_i = ((data[3] & 0x0f) << 8) | data[4];
+	const kd_i = (data[5] << 4) | (data[6] >> 4);
+	const t_i = ((data[6] & 0x0f) << 8) | data[7];
+	return {
+		pos: uintToFloat(p_i, -r.posMax, r.posMax, 16),
+		vel: uintToFloat(v_i, -r.velMax, r.velMax, 12),
+		kp: uintToFloat(kp_i, 0, r.kpMax, 12),
+		kd: uintToFloat(kd_i, 0, r.kdMax, 12),
+		tau: uintToFloat(t_i, -r.tauMax, r.tauMax, 12),
+	};
+}
+
 // ---- 无符号/有符号定标（与固件 cb_float_to_uint 同式）----------------------
 
 export function floatToUint(value, low, high, bits) {
@@ -256,15 +314,19 @@ export function uintToFloat(raw, low, high, bits) {
 
 export function unpackMitRsp(data, ranges) {
 	if (data.length < 8) throw new Error('MIT 响应需要 8 字节');
+	const r = mitRanges(ranges);
 	const posRaw = (data[0] << 8) | data[1];
 	const velRaw = (data[2] << 4) | (data[3] >> 4);
 	const err = data[3] & 0x0f;
 	const curRaw = (data[4] << 4) | (data[5] >> 4);
 	const mode = data[5] & 0x0f;
 	return {
-		pos: uintToFloat(posRaw, -ranges.posMax, ranges.posMax, 16),
-		vel: uintToFloat(velRaw, -ranges.velMax, ranges.velMax, 12),
-		current: uintToFloat(curRaw, -ranges.curMax, ranges.curMax, 12),
+		pos: uintToFloat(posRaw, -r.posMax, r.posMax, 16),
+		// 16 位端点只表示"在边界上"，不一定是真实位置就在边界：多圈位置超过
+		// ±posMax 后该字段就会饱和。上层不能用它当绝对多圈位置。
+		posClipped: posRaw === 0 || posRaw === 0xffff,
+		vel: uintToFloat(velRaw, -r.velMax, r.velMax, 12),
+		current: uintToFloat(curRaw, -r.curMax, r.curMax, 12),
 		err,
 		errName: ERR_NAMES[err] || ('0x' + err.toString(16)),
 		mode,
@@ -292,12 +354,16 @@ export function unpackHeartbeat(data, gearRatio = 1) {
 		out.mosTemp = data[3] - 50;
 		out.vBus = ((data[4] << 8) | data[5]) * 0.1;
 		out.iBus = dv.getInt16(6) * 0.01;
-		posTurns = dv.getInt32(8) * 1e-4;
+		const posRaw = dv.getInt32(8);
+		posTurns = posRaw * 1e-4;
+		out.posClipped = posRaw === 0x7fffffff || posRaw === -0x80000000;
 		velTurns = dv.getInt32(12) * 1e-4;
 		out.current = dv.getInt16(16) * 0.01;
 		out.axisStateFull = data[18];
 	} else {
-		posTurns = dv.getInt16(3) * 0.01;
+		const posRaw = dv.getInt16(3);
+		posTurns = posRaw * 0.01;
+		out.posClipped = posRaw === 32767 || posRaw === -32768;
 		velTurns = dv.getInt16(5) * 0.01;
 		out.current = dv.getInt8(7) * 0.5;
 	}

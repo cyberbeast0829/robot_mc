@@ -39,6 +39,7 @@ extern "C" {
  * 帧里的电流限幅本身就是 A，电流环/弱磁/过流阈值也都在安培域，所以外环直接
  * 算电流，省掉 KT/GR 的来回换算。 */
 #define POS_GAIN				__float_reg[25]									// 位置环 P：(rad/s)/rad
+#define POS_DEADBAND			__float_reg[78]									// CSP 到位保持死区 rad（0 = 关闭；见 motion.c）
 #define VEL_GAIN				__float_reg[26]									// 速度环 P：A/(rad/s)
 #define VEL_INTEGRATOR_GAIN		__float_reg[27]									// 速度环 I：A/(rad/s)/s
 #define POS_FF_GAIN				__float_reg[28]									// CSP 帧间速度前馈系数（0 = 关闭）

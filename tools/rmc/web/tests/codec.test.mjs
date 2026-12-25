@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { crc16 } from '../js/core/crc.js';
 import {
 	cbId, cbIdFields, decodeValue, encodeValue, floatToUint, uintToFloat,
-	packCsp, packCsv, unpackMitRsp, unpackHeartbeat,
+	packCsp, packCsv, packMitCmd, unpackMitCmd, unpackMitRsp, unpackHeartbeat,
 } from '../js/core/cb.js';
 import { encodeFrame, parseLine } from '../js/core/slcan_codec.js';
 
@@ -90,6 +90,36 @@ test('MIT 响应的定标与固件同式', () => {
 	assert.equal(rsp.modeName, 'position');
 	assert.equal(rsp.motTemp, 50);
 	assert.equal(rsp.mosTemp, 30);
+	assert.equal(rsp.posClipped, false);
+	// 0xFFFF / 0x0000 是 16 位位置字段的饱和边界；多圈绝对位置超出范围时停在这里。
+	const top = unpackMitRsp(Uint8Array.of(0xff, 0xff, 0, 0, 0, 0, 0, 0), ranges);
+	const bottom = unpackMitRsp(Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0), ranges);
+	assert.equal(top.pos, 12.5);
+	assert.equal(bottom.pos, -12.5);
+	assert.equal(top.posClipped, true);
+	assert.equal(bottom.posClipped, true);
+});
+
+test('MIT 命令帧与 Python rmc 位级一致；NaN 不得变成满量程指令', () => {
+	const ranges = {
+		posMax: 12.5, mitVelMax: 65, velMax: 30, kpMax: 500, kdMax: 5, tauMax: 5, curMax: 108,
+	};
+	const frame = packMitCmd(ranges, 1.25, -2.5, 20, 0.2, 0.5);
+	// tools.rmc.rmc.realtime.pack_mit_cmd 的固定向量。
+	assert.equal(hex(frame), '8ccc7b00a30a38cc');
+	const cmd = unpackMitCmd(frame, ranges);
+	assert.ok(Math.abs(cmd.pos - 1.25) < 0.001);
+	assert.ok(Math.abs(cmd.vel - -2.5) < 0.03);
+	assert.ok(Math.abs(cmd.kp - 20) < 0.15);
+	assert.ok(Math.abs(cmd.kd - 0.2) < 0.002);
+	assert.ok(Math.abs(cmd.tau - 0.5) < 0.003);
+	assert.throws(() => packMitCmd(ranges, 0, 0, 0, 0, NaN), /NaN/);
+	assert.throws(() => packMitCmd(ranges, NaN, 0, 0, 0, 0), /NaN/);
+
+	// config.v_max=0 时固件 MIT 线上量程回退 1 rad/s，而不是 CSV 用的 30。
+	const zeroVel = { posMax: 12.5, velMax: 30, mitVelMax: 1, curMax: 108 };
+	const bound = packMitCmd(zeroVel, 0, 2, 0, 0, 0);
+	assert.ok(unpackMitCmd(bound, zeroVel).vel <= 1.001);
 });
 
 test('CSP/CSV 帧布局（大端）', () => {
@@ -129,4 +159,9 @@ test('心跳解码（Classic 8 字节）', () => {
 	assert.equal(hb.posTurns, 1);
 	assert.ok(Math.abs(hb.velTurns - 0.5) < 1e-9);
 	assert.equal(hb.current, 2);
+	assert.equal(hb.posClipped, false);
+	const clipped = unpackHeartbeat(Uint8Array.of(0, 8, 80, 0x7f, 0xff, 0, 0, 4), 9);
+	assert.equal(clipped.posClipped, true);
+	const clippedLow = unpackHeartbeat(Uint8Array.of(0, 8, 80, 0x80, 0x00, 0, 0, 4), 9);
+	assert.equal(clippedLow.posClipped, true);
 });
