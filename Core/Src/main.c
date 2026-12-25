@@ -63,7 +63,7 @@
 /* USER CODE BEGIN PV */
 
 /* Flash Registers
- * ⚠ 数组大小是**硬边界**：user_config.h 里的 __float_reg[N] 一旦越过数组边界就是
+ * ⚠ 数组大小是**硬边界**：user_config.h 里的 __float_reg[N] 一旦越过 79 就是
  * 越界写（编译器不报错，读出来是相邻内存的 0，表现为"参数永远写不进去"）。
  * 新增参数时要么用空闲下标，要么同时把这里加大。 */
 float __float_reg[80];

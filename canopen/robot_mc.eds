@@ -404,7 +404,7 @@ ParameterName=manufacturer_sw_version
 ObjectType=0x7
 DataType=0x0009
 AccessType=ro
-DefaultValue=1.1.5
+DefaultValue=1.1.6
 PDOMapping=0
 
 [1010]

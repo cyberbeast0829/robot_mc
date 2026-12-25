@@ -130,6 +130,7 @@ const prefs_entry_t prefs_entries[] = {
 	{318, PREFS_T_F32, 4, (void *)&(CANOPEN_POS_UNITS)},
 	{319, PREFS_T_F32, 4, (void *)&(CANOPEN_RATED_TORQUE)},
 	{324, PREFS_T_F32, 4, (void *)&(TRAP_JERK_LIMIT)},
+	{325, PREFS_T_F32, 4, (void *)&(POS_DEADBAND)},
 };
 const unsigned prefs_entry_count = sizeof(prefs_entries) / sizeof(prefs_entries[0]);
 
@@ -254,6 +255,7 @@ void config_apply_defaults(void){
 	CANOPEN_POS_UNITS = 65536.0f;
 	CANOPEN_RATED_TORQUE = 0.0f;
 	TRAP_JERK_LIMIT = 1000.0f;
+	POS_DEADBAND = 0.0f;
 }
 
 void config_apply_limits(void){
@@ -519,4 +521,7 @@ void config_apply_limits(void){
 	if(!isfinite(TRAP_JERK_LIMIT)){TRAP_JERK_LIMIT = 1000.0f;}
 	if(TRAP_JERK_LIMIT < 0.0f){TRAP_JERK_LIMIT = 0.0f;}
 	if(TRAP_JERK_LIMIT > 1000000.0f){TRAP_JERK_LIMIT = 1000000.0f;}
+	if(!isfinite(POS_DEADBAND)){POS_DEADBAND = 0.0f;}
+	if(POS_DEADBAND < 0.0f){POS_DEADBAND = 0.0f;}
+	if(POS_DEADBAND > 0.01f){POS_DEADBAND = 0.01f;}
 }

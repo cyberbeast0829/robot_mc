@@ -27,6 +27,7 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.kp_max` | 12 | float | rw |  | ≥ 0.0 | 500.0 | 是 | 位置增益上限 |
 | `config.kd_max` | 13 | float | rw |  | ≥ 0.0 | 5.0 | 是 | 速度增益上限 |
 | `config.pos_gain` | 136 | float | rw | (rad/s)/rad | 0.0 .. 1000.0 | 20.0 | 是 | CSP 位置环 P 增益（输出轴）。位置误差 × 该值 = 速度指令；0 表示位置环只剩帧间前馈（要完全关闭请把 pos_ff_gain 也设 0）。默认 20 配 accel_limit 200（2026-11-16 台架：0.2/0.5/1 rad 阶跃过冲 0.4/0.1/0.1%）；按 ω_c/30 的解析值是 15，只在 accel_limit 很小时才合适 |
+| `config.pos_deadband` | 325 | float | rw | rad | 0.0 .. 0.01 | 0.0 | 是 | CSP 到位保持死区（输出轴 rad，0 = 关闭）：当 \|位置误差\| < 该值、且位置前馈和实测速度都接近零时冻结位置环输出；误差超过 2×该值或出现新的位置前馈时恢复跟踪。用于抑制到位后的位置环/速度环极限环，不影响移动中的 CSP 轨迹；默认 0.0005 rad（约 0.029°） |
 | `config.vel_gain` | 137 | float | rw | A/(rad/s) | 0.0 .. 2000.0 | 1.397 | 是 | CSV/CSP 速度环 P 增益（电机端安培 / 输出轴角速度）；0 时速度环只剩积分器（要完全关闭请把 vel_integrator_gain 也设 0）。2026-11-16 台架按 pll_bandwidth 3000 定：P-only 5 rad/s 阶跃过冲 1.0→2.4%、1.4→15%、2.23→38% |
 | `config.vel_integrator_gain` | 138 | float | rw | A/(rad/s)/s | 0.0 .. 200000.0 | 25.152 | 是 | 速度环 I 增益；消掉重力/摩擦下的稳态速度误差（抗饱和：输出限幅时积分按 0.99 衰减）。默认 = vel_gain×18（ω_i ≈ 18 rad/s，再大低速会 stick-slip） |
 | `config.pos_ff_gain` | 139 | float | rw |  | 0.0 .. 2.0 | 1.0 | 是 | CSP 帧间速度前馈系数（指令差分的比例）；1.0 = 全前馈，0 = 关闭 |
@@ -111,7 +112,7 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.vel_ctrl_noise` | 281 | float | rw |  | 0.001 .. 0.2 | 0.02 | 是 | 速度环反馈（另一套窗口）的相对噪声目标：默认 0.02（300 RPM 台架实测 1.95%→1.76% 速度纹波、i_q σ 0.78→0.71 A；调到 0.01 反而更差——滞后被增益调度压掉，扰动抑制变弱）。噪声经 vel_gain 变成电流纹波，不要调得太激进 |
 | `config.dither_amp` | 282 | float | rw | A | 0.0 .. 2.0 | 0.1 | 是 | 低速 dither 幅值（q 轴电流正弦，0 = 关闭）。用于压 friction stick-slip（0.1~1 RPM 的蠕动）：幅值取库仑摩擦的 10~30%，频率远离速度环带宽 |
 | `config.dither_freq` | 283 | float | rw | Hz | 10.0 .. 5000.0 | 300.0 | 是 | 低速 dither 频率（Hz）。机械上被惯量滤掉：dv ~ dT/(J*2*pi*f)，频率越高速度扰动越小，但会引入可听噪声和铁损 |
-| `config.dither_v_max` | 284 | float | rw | rad/s | 0.0 .. 20.0 | 0.5 | 是 | 只在 0 < \|v_setpoint\| 低于该值（输出轴 rad/s）时注入 dither；静止时不抖 |
+| `config.dither_v_max` | 284 | float | rw | rad/s | 0.0 .. 20.0 | 0.5 | 是 | 只在 DITHER_V_MIN < \|v_setpoint\| 低于该值（输出轴 rad/s）时注入 dither；低于固定下限 0.02 rad/s（约 0.19 RPM，motion.c 的 DITHER_V_MIN）时不抖，避免 CSP 到位保持时位置环的微小速度噪声把 dither 一直打开 |
 | `config.vel_sched_en` | 278 | bool | rw |  | — | 1 | 是 | 速度环增益随测速滞后自动降低带宽（保证相位余量）。关闭只用于台架 A/B 对照 |
 | `config.cogging_settle_ms` | 223 | int32 | rw | ms | 0 .. 500 | 40 | 是 | 标定：每个点位置进入阈值后还要保持多久才开始采样（默认 40 ms）。调大更稳、标定更慢 |
 | `config.cogging_avg` | 224 | int32 | rw | cycle | 1 .. 400 | 80 | 是 | 标定：每个点采样平均的控制周期数（40 kHz，默认 80 = 2 ms）。调大抑制噪声、标定更慢 |
