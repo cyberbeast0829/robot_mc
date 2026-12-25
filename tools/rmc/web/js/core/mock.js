@@ -6,7 +6,7 @@
 import { crc16 } from './crc.js';
 import {
 	CB_MSG, CB_PRI, CB_READ_MORE, CB_WRITE_MORE, cbId, cbIdFields,
-	decodeValue, encodeValue, floatToUint, typeSize,
+	decodeValue, encodeValue, floatToUint, typeSize, unpackMitCmd,
 } from './cb.js';
 import { APP_BASE, ACK, CMD, NACK, SYNC_BYTE, SYNC_ID } from './ota.js';
 
@@ -14,7 +14,8 @@ const DEFAULT_RANGES = { posMax: 12.5, velMax: 30, curMax: 108, tauMax: 5 };
 
 export function packMitRsp(ranges, { pos = 0, vel = 0, current = 0, err = 0, mode = 2, motTemp = 25, mosTemp = 25 } = {}) {
 	const p = floatToUint(pos, -ranges.posMax, ranges.posMax, 16);
-	const v = floatToUint(vel, -ranges.velMax, ranges.velMax, 12);
+	const velMax = ranges.mitVelMax > 0 ? ranges.mitVelMax : ranges.velMax;
+	const v = floatToUint(vel, -velMax, velMax, 12);
 	const c = floatToUint(current, -ranges.curMax, ranges.curMax, 12);
 	const mt = Math.max(0, Math.min(255, Math.round(motTemp + 50)));
 	const ft = Math.max(0, Math.min(255, Math.round(mosTemp + 50)));
@@ -254,6 +255,7 @@ export class MockDevicePort {
 		case CB_MSG.CSV:
 		case CB_MSG.TORQUE:
 		case CB_MSG.CURRENT:
+		case CB_MSG.MIT:
 			return this._control(fields.msgtype, src, seq, data);
 		case CB_MSG.START:
 			this.axisState = 8;
@@ -426,11 +428,29 @@ export class MockDevicePort {
 	}
 
 	_control(msgtype, dest, seq, data) {
+		const raw = (name, fallback) => {
+			const param = this.byName.get(name);
+			if (!param) return fallback;
+			const value = Number(this.values.get(param.id));
+			return Number.isFinite(value) ? value : fallback;
+		};
+		const vMaxRaw = raw('config.v_max', 30);
+		const kpMaxRaw = raw('config.kp_max', 500);
+		const kdMaxRaw = raw('config.kd_max', 5);
+		const tauMaxRaw = raw('config.mit_tau_max', 5);
+		const iMax = raw('config.i_max', 6);
+		const gr = raw('config.gr', 9);
+		const kt = raw('config.kt', 0.0334);
+		const tauFallback = iMax * kt * gr;
+		const posMax = raw('config.p_max', 0);
 		const ranges = {
-			posMax: Number(this.values.get(2)) || DEFAULT_RANGES.posMax,
-			velMax: Number(this.values.get(3)) || DEFAULT_RANGES.velMax,
-			curMax: (Number(this.values.get(1)) || 6) * (Number(this.values.get(4)) || 9),
-			tauMax: DEFAULT_RANGES.tauMax,
+			posMax: posMax > 0 ? posMax : DEFAULT_RANGES.posMax,
+			velMax: vMaxRaw > 0 ? vMaxRaw : DEFAULT_RANGES.velMax,
+			mitVelMax: vMaxRaw > 0 ? vMaxRaw : 1,
+			kpMax: kpMaxRaw > 0 ? kpMaxRaw : 1,
+			kdMax: kdMaxRaw > 0 ? kdMaxRaw : 1,
+			tauMax: tauMaxRaw > 0 ? tauMaxRaw : (tauFallback > 0 ? tauFallback : 1),
+			curMax: iMax * gr,
 		};
 		if (msgtype === CB_MSG.CSP && data.length >= 8) {
 			const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -454,10 +474,20 @@ export class MockDevicePort {
 			this.target.mode = 'current';
 			this.controlMode = 7;
 			return; // 0x04 按协议不回
+		} else if (msgtype === CB_MSG.MIT && data.length >= 8) {
+			const cmd = unpackMitCmd(data, ranges);
+			this.target.mode = 'mit';
+			this.pos = cmd.pos;
+			this.vel = cmd.vel;
+			this.current = kt > 0 && gr > 0 ? cmd.tau / (kt * gr) : 0;
+			this.controlMode = 4;
 		}
 		if (this.axisState === 8) {
 			this.axisState = 8;
 		}
+		// 演示模式的遥测端点跟随控制帧更新，目标播种/位置读数在 demo 中才是活的。
+		this._setValue('telemetry.position', this.pos);
+		this._setValue('telemetry.velocity', this.vel);
 		const rsp = packMitRsp(ranges, {
 			pos: this.pos, vel: this.vel, current: this.current, err: this.err,
 			mode: this.controlMode || 2,

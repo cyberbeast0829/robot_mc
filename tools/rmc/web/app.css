@@ -378,3 +378,1136 @@ table.diff td.name { font-family: var(--mono); }
 .badge { font-size: 10px; padding: 0 4px; border-radius: 3px; border: 1px solid var(--line); color: var(--dim); }
 .badge.warn { color: var(--warn); border-color: var(--warn); }
 .badge.ok { color: var(--ok); border-color: var(--ok); }
+
+/* =========================================================================
+ * 控制台仪表盘（阶段 1）
+ *
+ * 只重排 #view-control：保留原有顶栏、节点栏、日志、参数和固件页。
+ * 用 MotorWizard 的深色仪表语言：中央大表盘 + 中心操作键 + 小表盘 + 底部模式栏。
+ * ========================================================================= */
+.sr-only {
+	position: absolute !important;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0, 0, 0, 0);
+	white-space: nowrap;
+	border: 0;
+}
+
+#view-control {
+	--dash-bg: #16191e;
+	--dash-panel: #20232c;
+	--dash-surface: #242935;
+	--dash-field: #2b3240;
+	--dash-border: #3a4150;
+	--dash-line: #303a48;
+	--dash-brand: #2f90ff;
+	--dash-muted: #8a94a6;
+	--dash-warm: #ff9f3f;
+	--dash-good: #37c266;
+	--dash-bad: #f05a5a;
+	padding: 9px 10px;
+}
+
+#view-control .ctrl-layout {
+	grid-template-columns: minmax(600px, 1.12fr) minmax(330px, 0.88fr);
+	gap: 10px;
+}
+
+#view-control .ctrl-left {
+	padding-right: 0;
+}
+
+#view-control input,
+#view-control select {
+	background: var(--dash-field);
+	border-color: var(--dash-border);
+	border-radius: 6px;
+	color: var(--fg);
+}
+
+#view-control input:focus,
+#view-control select:focus {
+	border-color: var(--dash-brand);
+	outline: none;
+	box-shadow: 0 0 0 2px rgba(47, 144, 255, 0.18);
+}
+
+#view-control button.primary {
+	background: #1d4b7a;
+	border-color: #2b6ba8;
+}
+
+.console-shell {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-height: 100%;
+	padding: 10px 11px;
+	background:
+		radial-gradient(110% 70% at 50% 0%, #1d222c 0%, rgba(22, 25, 30, 0) 62%),
+		var(--dash-bg);
+	border: 1px solid #2a3240;
+	border-radius: 14px;
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.025);
+}
+
+.console-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	min-width: 0;
+}
+
+.console-title {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.console-title h2 {
+	margin: 0;
+	font-size: 16px;
+	line-height: 1.25;
+	font-weight: 600;
+	letter-spacing: 0.3px;
+	color: #e9eff7;
+}
+
+.eyebrow {
+	color: var(--dash-muted);
+	font-size: 9px;
+	line-height: 1.2;
+	letter-spacing: 1.4px;
+	text-transform: uppercase;
+}
+
+.deck-chip {
+	flex: 0 0 auto;
+	padding: 4px 11px;
+	border: 1px solid #2e5b8e;
+	border-radius: 999px;
+	background: #1a2b40;
+	color: #a8d2ff;
+	font-size: 11px;
+	white-space: nowrap;
+}
+
+.instrument-grid {
+	display: grid;
+	grid-template-columns: minmax(255px, 0.92fr) minmax(250px, 1.08fr);
+	gap: 10px;
+	align-items: start;
+	min-width: 0;
+}
+
+.gauge-column,
+.control-column {
+	display: flex;
+	flex-direction: column;
+	gap: 7px;
+	min-width: 0;
+}
+
+.cluster-top {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.status-tile {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex: 1 1 auto;
+	min-width: 0;
+	padding: 7px 10px;
+	border: 1px solid var(--dash-line);
+	border-radius: 11px;
+	background: var(--dash-panel);
+}
+
+.status-led {
+	flex: 0 0 auto;
+	width: 9px;
+	height: 9px;
+	border-radius: 50%;
+	background: #556272;
+	box-shadow: 0 0 0 4px rgba(85, 98, 114, 0.2);
+}
+
+.status-led.ok {
+	background: var(--dash-good);
+	box-shadow: 0 0 0 4px rgba(55, 194, 102, 0.17);
+}
+
+.status-led.run {
+	background: var(--dash-warm);
+	box-shadow: 0 0 0 4px rgba(255, 159, 63, 0.18);
+}
+
+.status-led.warn {
+	background: var(--warn);
+	box-shadow: 0 0 0 4px rgba(240, 163, 24, 0.16);
+}
+
+.status-led.err {
+	background: var(--dash-bad);
+	box-shadow: 0 0 0 4px rgba(240, 90, 90, 0.17);
+}
+
+.status-copy {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	min-width: 0;
+}
+
+.status-copy b {
+	font-size: 12px;
+	font-weight: 600;
+	color: #e5edf6;
+}
+
+.status-copy small {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--dash-muted);
+	font-size: 9.5px;
+}
+
+.power-ring {
+	--p: 0;
+	position: relative;
+	display: flex;
+	flex: 0 0 auto;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 0;
+	width: 70px;
+	height: 70px;
+	line-height: 1.15;
+	border-radius: 50%;
+	background: conic-gradient(var(--dash-warm) calc(var(--p) * 1turn), #2b3442 0);
+}
+
+.power-ring::before {
+	content: "";
+	position: absolute;
+	inset: 5px;
+	border-radius: 50%;
+	background: var(--dash-panel);
+}
+
+.power-ring > * {
+	position: relative;
+	z-index: 1;
+}
+
+.power-ring .power-cap {
+	color: var(--dash-muted);
+	font-size: 8px;
+	letter-spacing: 0.5px;
+}
+
+.power-ring b {
+	color: #f1bf62;
+	font: 600 11px var(--mono);
+	white-space: nowrap;
+}
+
+.power-ring em {
+	color: #cdbf78;
+	font-style: normal;
+	font-size: 8.5px;
+	white-space: nowrap;
+}
+
+.gauge-stage {
+	position: relative;
+	flex: 0 0 auto;
+	width: min(100%, clamp(245px, 36vh, 350px));
+	margin: 0 auto;
+	aspect-ratio: 1 / 1.06;
+	min-height: 0;
+	overflow: hidden;
+}
+
+canvas.gauge-mini {
+	display: block;
+	width: 100%;
+	height: 100%;
+}
+
+.gauge-stage canvas.gauge-main {
+	position: absolute;
+	inset: 0;
+	display: block;
+	width: 100%;
+	height: 100%;
+}
+
+.gauge-center {
+	position: absolute;
+	top: 46%;
+	left: 50%;
+	z-index: 2;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 1px;
+	width: 26%;
+	aspect-ratio: 1;
+	padding: 0;
+	transform: translate(-50%, -50%);
+	border: 3px solid #e8edf5;
+	border-radius: 50%;
+	background: #f8fafd;
+	color: #ff8f2b;
+	box-shadow: 0 0 0 8px rgba(32, 35, 44, 0.8), 0 8px 20px rgba(0, 0, 0, 0.35);
+	cursor: pointer;
+}
+
+.gauge-center:hover:not(:disabled) {
+	border-color: var(--dash-brand);
+}
+
+.gauge-center:focus-visible {
+	outline: 2px solid var(--dash-brand);
+	outline-offset: 4px;
+}
+
+.gauge-center:disabled {
+	opacity: 0.72;
+	cursor: default;
+}
+
+.gauge-center[data-action="run"] {
+	color: var(--dash-brand);
+}
+
+.gauge-center[data-action="stop"] {
+	border-color: #ffc8bd;
+	background: #fff3ef;
+	color: #e34d3b;
+}
+
+.power-glyph {
+	display: block;
+	width: 32%;
+	color: currentColor;
+}
+
+.power-glyph svg {
+	display: block;
+	width: 100%;
+	height: 100%;
+}
+
+.primary-label {
+	color: #343b47;
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.4px;
+}
+
+.gauge-center[data-action="run"] .primary-label {
+	color: #1f6fc6;
+}
+
+.gauge-center[data-action="stop"] .primary-label {
+	color: #a53a31;
+}
+
+.mini-row {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 6px;
+}
+
+.mini-card {
+	min-width: 0;
+	padding: 3px 3px 5px;
+	border: 1px solid var(--dash-line);
+	border-radius: 12px;
+	background: var(--dash-panel);
+	text-align: center;
+}
+
+.mini-card canvas {
+	aspect-ratio: 1.2 / 1;
+	height: auto;
+}
+
+.mini-copy {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	justify-content: center;
+	gap: 2px 3px;
+	min-width: 0;
+	color: var(--dash-muted);
+	font-size: 9.5px;
+}
+
+.mini-copy b {
+	max-width: 100%;
+	overflow: hidden;
+	color: #e4edf7;
+	font: 600 11.5px var(--mono);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.mini-copy small {
+	font-size: 8.5px;
+}
+
+.metric-strip {
+	display: grid;
+	grid-template-columns: repeat(5, minmax(0, 1fr));
+	gap: 5px;
+}
+
+.metric-tile {
+	min-width: 0;
+	padding: 5px 6px;
+	border: 1px solid var(--dash-line);
+	border-radius: 9px;
+	background: var(--dash-panel);
+}
+
+.metric-tile span {
+	display: block;
+	overflow: hidden;
+	color: var(--dash-muted);
+	font-size: 9px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.metric-tile b {
+	display: block;
+	margin-top: 2px;
+	overflow: hidden;
+	color: #e4edf7;
+	font: 500 11px var(--mono);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.console-card {
+	min-width: 0;
+	padding: 9px 10px;
+	border: 1px solid var(--dash-line);
+	border-radius: 12px;
+	background: var(--dash-panel);
+}
+
+.card-heading {
+	display: flex;
+	align-items: flex-end;
+	justify-content: space-between;
+	gap: 8px;
+	margin-bottom: 4px;
+}
+
+.card-heading h3 {
+	margin: 0;
+	color: #e5edf6;
+	font-size: 13px;
+	font-weight: 600;
+	line-height: 1.3;
+}
+
+.control-card .hint {
+	margin: 2px 0 5px;
+	color: var(--dash-muted);
+	font-size: 10.5px;
+	line-height: 1.4;
+}
+
+.control-card .hint.warn {
+	color: #dfa335;
+}
+
+.control-field {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 5px 7px;
+	min-width: 0;
+	margin: 4px 0;
+}
+
+.control-field > label,
+.control-field > .field-label {
+	flex: 0 0 62px;
+	color: #9ba9ba;
+	font-size: 11px;
+}
+
+.control-field .row {
+	display: flex;
+	align-items: center;
+	flex: 1 1 100%;
+	gap: 6px;
+	min-width: 0;
+}
+
+.control-field.field-stack {
+	align-items: flex-start;
+}
+
+.control-field.field-stack > .hint {
+	display: block;
+	flex: 1 1 100%;
+	margin: 0 0 3px 69px;
+	font-size: 10px;
+}
+
+.control-field.field-stack > .hint.warn {
+	color: #dfa335;
+}
+
+.control-field input[type="number"],
+.control-field input[type="text"] {
+	width: 6.8em;
+	max-width: 100%;
+	padding: 3px 6px;
+}
+
+.control-field .unit {
+	color: var(--dash-muted);
+	font-size: 9.5px;
+}
+
+.jog {
+	display: flex;
+	flex: 1 1 200px;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
+.jog button {
+	padding: 2px 6px;
+	border-radius: 5px;
+	color: #c9d4e2;
+	font-size: 10px;
+	font-variant-numeric: tabular-nums;
+}
+
+.jog button:hover:not(:disabled) {
+	border-color: var(--dash-brand);
+	background: #243246;
+}
+
+.inline-fields {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px 10px;
+	margin-top: 5px;
+	padding-top: 5px;
+	border-top: 1px solid var(--dash-line);
+}
+
+.control-field.inline {
+	flex: 1 1 185px;
+	margin: 2px 0;
+}
+
+.control-field.inline > label {
+	flex-basis: 48px;
+}
+
+.control-field.inline select {
+	max-width: 155px;
+	padding: 2px 5px;
+	font-size: 11px;
+}
+
+.control-field.inline input {
+	width: 4.5em;
+}
+
+.control-card .state {
+	color: var(--dash-muted);
+	font-size: 9.5px;
+}
+
+.control-card .state.ok {
+	color: var(--dash-good);
+}
+
+.control-card .state.err {
+	color: var(--dash-bad);
+}
+
+.control-actions,
+.step-ops {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 5px;
+	margin-top: 6px;
+}
+
+.control-card button {
+	padding: 3px 8px;
+	border-radius: 5px;
+	font-size: 11px;
+	white-space: nowrap;
+}
+
+.control-card button:hover:not(:disabled) {
+	border-color: var(--dash-brand);
+}
+
+.step-ops {
+	padding-top: 6px;
+	border-top: 1px solid var(--dash-line);
+}
+
+.ops-label {
+	margin-right: 1px;
+	color: #738195;
+	font-size: 9px;
+	letter-spacing: 0.3px;
+}
+
+.step-ops button {
+	padding: 2px 6px;
+	font-size: 10.5px;
+}
+
+#mv-estop {
+	border-color: #8e3333;
+	background: #682323;
+	color: #ffd8d2;
+}
+
+#mv-estop:hover {
+	background: #862a2a;
+}
+
+#mv-sent {
+	min-height: 14px;
+	margin-top: 5px;
+	color: var(--dash-muted);
+	font-size: 10px;
+	line-height: 1.35;
+}
+
+.drawer-card > summary {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	cursor: pointer;
+	user-select: none;
+	color: #dfe8f3;
+	font-size: 12px;
+	font-weight: 600;
+	list-style: none;
+}
+
+.drawer-card > summary::-webkit-details-marker {
+	display: none;
+}
+
+.drawer-card > summary .summary-hint {
+	margin-left: auto;
+	color: var(--dash-muted);
+	font-size: 9.5px;
+	font-weight: 400;
+	white-space: nowrap;
+}
+
+.drawer-card > summary::after {
+	content: "▾";
+	color: var(--dash-muted);
+	font-size: 11px;
+	transition: transform 0.15s;
+}
+
+.drawer-card[open] > summary::after {
+	transform: rotate(180deg);
+}
+
+.drawer-card[open] > summary {
+	margin-bottom: 6px;
+}
+
+#view-control .liveparam {
+	gap: 3px 5px;
+	font-size: 10.5px;
+}
+
+#view-control .liveparam label {
+	min-width: 0;
+	color: #9aa8ba;
+	font-size: 10px;
+	line-height: 1.25;
+}
+
+#view-control .liveparam input {
+	width: 100%;
+	min-width: 0;
+	padding: 2px 5px;
+	font-size: 10.5px;
+}
+
+#view-control .liveparam .state {
+	min-width: 3.5em;
+	font-size: 9px;
+}
+
+.drawer-card > .row {
+	display: flex;
+	gap: 6px;
+	margin-top: 6px;
+}
+
+.mode-nav {
+	display: grid;
+	grid-template-columns: repeat(5, minmax(0, 1fr));
+	gap: 5px;
+	margin-top: 1px;
+	padding-top: 8px;
+	border-top: 1px solid #2b3441;
+}
+
+.mode-nav-btn {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+	min-width: 0;
+	padding: 6px 4px;
+	border: 1px solid transparent;
+	border-radius: 10px;
+	background: transparent;
+	color: #7f8da0;
+}
+
+.mode-nav-btn:hover:not(:disabled) {
+	border-color: #323e50;
+	background: var(--dash-panel);
+	color: #dfe8f3;
+}
+
+.mode-nav-btn.active {
+	border-color: #323e50;
+	background: #252a33;
+	color: #eef4fb;
+}
+
+.nav-glyph {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 25px;
+	height: 25px;
+	border: 1px solid #364252;
+	border-radius: 50%;
+	background: #252c37;
+	color: #8b98a8;
+}
+
+.nav-glyph svg {
+	display: block;
+	width: 14px;
+	height: 14px;
+}
+
+.mode-nav-btn.active .nav-glyph {
+	border-color: #ffb04a;
+	background: linear-gradient(145deg, #ffb14a, #ff8126);
+	color: #fff;
+	box-shadow: 0 0 0 3px rgba(255, 159, 63, 0.14);
+}
+
+.nav-copy {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 1px;
+	min-width: 0;
+}
+
+.nav-copy b {
+	color: inherit;
+	font-size: 11px;
+	font-weight: 500;
+	white-space: nowrap;
+}
+
+.nav-copy small {
+	color: #657388;
+	font-size: 8px;
+	letter-spacing: 0.5px;
+}
+
+.mode-nav-btn.active .nav-copy small {
+	color: #c99a62;
+}
+
+@media (max-width: 1240px) {
+	#view-control.active {
+		display: block;
+		overflow: auto;
+	}
+
+	#view-control .ctrl-layout {
+		display: flex;
+		flex-direction: column;
+		height: auto;
+		min-height: 0;
+	}
+
+	#view-control .ctrl-left {
+		flex: 0 0 auto;
+		max-height: none;
+		overflow: visible;
+	}
+
+	#view-control .ctrl-right {
+		flex: 0 0 430px;
+		min-height: 430px;
+	}
+}
+
+@media (max-width: 680px) {
+	#view-control {
+		padding: 6px;
+	}
+
+	.console-shell {
+		padding: 9px;
+		border-radius: 11px;
+	}
+
+	.instrument-grid {
+		grid-template-columns: 1fr;
+	}
+
+	.gauge-stage {
+		width: min(100%, 310px);
+	}
+
+	.metric-strip {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+
+	.mode-nav {
+		gap: 2px;
+	}
+
+	.mode-nav-btn {
+		padding: 5px 2px;
+	}
+
+	.nav-copy b {
+		font-size: 10px;
+	}
+
+	.nav-copy small {
+		font-size: 7.5px;
+	}
+
+	.control-field > label,
+	.control-field > .field-label {
+		flex-basis: 55px;
+	}
+}
+
+/* 1366×768 这类矮桌面：保证模式栏仍在首屏，不靠滚动才能看到。 */
+@media (min-width: 1241px) and (max-height: 820px) {
+	.console-shell {
+		gap: 6px;
+		padding: 8px 10px 6px;
+	}
+
+	.console-title h2 {
+		font-size: 15px;
+	}
+
+	.cluster-top {
+		gap: 5px;
+	}
+
+	.status-tile {
+		padding: 4px 8px;
+	}
+
+	.power-ring {
+		width: 56px;
+		height: 56px;
+	}
+
+	.power-ring::before {
+		inset: 4px;
+	}
+
+	.gauge-stage {
+		width: min(100%, clamp(185px, 25vh, 260px));
+	}
+
+	.gauge-column,
+	.control-column {
+		gap: 5px;
+	}
+
+	.mini-row {
+		gap: 4px;
+	}
+
+	.metric-tile {
+		padding: 3px 5px;
+	}
+
+	.console-card {
+		padding: 6px 8px;
+	}
+
+	.control-field {
+		margin: 2px 0;
+	}
+
+	.control-actions,
+	.step-ops {
+		margin-top: 4px;
+	}
+
+	.inline-fields {
+		margin-top: 3px;
+		padding-top: 3px;
+	}
+
+	.mode-nav {
+		margin-top: 0;
+		padding-top: 4px;
+	}
+
+	.mode-nav-btn {
+		flex-direction: row;
+		gap: 6px;
+		padding: 3px 4px;
+	}
+
+	.nav-glyph {
+		width: 22px;
+		height: 22px;
+		flex: 0 0 auto;
+	}
+
+	.nav-copy {
+		align-items: flex-start;
+		gap: 0;
+	}
+}
+
+/* 阶段 2：监视面板可收起、参数快捷入口和运行中模式锁。 */
+.console-head {
+	flex-wrap: wrap;
+}
+
+.deck-actions {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	flex-wrap: wrap;
+	gap: 5px;
+	min-width: 0;
+}
+
+.deck-button {
+	padding: 4px 8px;
+	border: 1px solid var(--dash-border);
+	border-radius: 8px;
+	background: var(--dash-panel);
+	color: #aebccc;
+	font-size: 10.5px;
+	line-height: 1.2;
+	white-space: nowrap;
+}
+
+.deck-button:hover {
+	border-color: var(--dash-brand);
+	color: #edf4fc;
+}
+
+.deck-button.active {
+	border-color: #345d8a;
+	background: #1c2c40;
+	color: #b9dcff;
+}
+
+#view-control .ctrl-layout.monitor-hidden {
+	grid-template-columns: minmax(0, 1fr);
+}
+
+#view-control .ctrl-layout.monitor-hidden .ctrl-right {
+	display: none;
+}
+
+#view-control .ctrl-layout.monitor-hidden .ctrl-left {
+	width: 100%;
+	max-width: 1080px;
+	margin: 0 auto;
+}
+
+#view-control .mode-nav-btn:disabled {
+	cursor: not-allowed;
+}
+
+.status-led.run {
+	animation: status-led-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes status-led-pulse {
+	0%, 100% { box-shadow: 0 0 0 4px rgba(255, 159, 63, 0.18); }
+	50% { box-shadow: 0 0 0 8px rgba(255, 159, 63, 0.07); }
+}
+
+@media (max-width: 680px) {
+	.deck-button {
+		padding: 3px 6px;
+		font-size: 9.5px;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.status-led.run {
+		animation: none;
+	}
+}
+
+/* 主表盘直接交互：单击设目标，按住拖动实时改目标（运行中也可用）。 */
+.gauge-stage canvas.gauge-main {
+	cursor: crosshair;
+	touch-action: none;
+}
+
+.gauge-stage.dragging canvas.gauge-main {
+	cursor: grabbing;
+}
+
+/* MIT 多了四个量：矮桌面用两列紧凑排，说明收进悬停提示；避免把模式栏挤出首屏。 */
+.mit-fields {
+	display: block;
+}
+
+@media (min-width: 1241px) and (max-height: 940px) {
+	.mit-fields {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 1px 6px;
+	}
+
+	.mit-fields .control-field {
+		flex-wrap: nowrap;
+		gap: 3px;
+		margin: 1px 0;
+	}
+
+	.mit-fields .control-field > label {
+		flex-basis: 44px;
+		font-size: 10px;
+	}
+
+	.mit-fields .control-field input {
+		width: 4.2em;
+		padding: 2px 4px;
+		font-size: 11px;
+	}
+
+	.mit-fields .control-field .unit {
+		font-size: 8px;
+		white-space: nowrap;
+	}
+
+	.mit-note {
+		display: none !important;
+	}
+}
+
+/* =========================================================================
+ * 布局宽裕化：节点侧栏默认收起；目标/实时参数可收起；底部模式栏始终可见。
+ * ========================================================================= */
+.side[hidden] {
+	display: none !important;
+}
+
+main.side-hidden {
+	grid-template-columns: minmax(0, 1fr);
+}
+
+.topbar #btn-sidebar.active {
+	border-color: var(--accent);
+	color: var(--fg);
+}
+
+/* 底部模式栏在控制台内部滚动时粘在可视区底部，不随目标/参数内容滚走。 */
+#view-control .mode-nav {
+	position: sticky;
+	bottom: 0;
+	z-index: 8;
+	padding-bottom: 4px;
+	background: #16191e;
+	box-shadow: 0 -8px 16px rgba(22, 25, 30, 0.92);
+}
+
+#view-control .ctrl-layout.controls-hidden {
+	grid-template-columns: minmax(300px, 360px) minmax(0, 1fr);
+}
+
+#view-control .ctrl-layout.controls-hidden .instrument-grid {
+	grid-template-columns: minmax(0, 1fr);
+}
+
+#view-control .ctrl-layout.controls-hidden .control-column {
+	display: none;
+}
+
+#view-control .ctrl-layout.controls-hidden .deck-chip {
+	display: none;
+}
+
+#view-control .ctrl-layout.controls-hidden .console-head {
+	gap: 4px;
+}
+
+#view-control .ctrl-layout.controls-hidden .deck-actions {
+	gap: 3px;
+}
+
+#view-control .ctrl-layout.controls-hidden .deck-button {
+	padding: 3px 6px;
+	font-size: 9.5px;
+}
+
+#view-control .ctrl-layout.monitor-hidden.controls-hidden {
+	grid-template-columns: minmax(0, 1fr);
+}
+
+#view-control .ctrl-layout.monitor-hidden.controls-hidden .ctrl-left {
+	max-width: 420px;
+}
+
+@media (max-width: 900px) {
+	main.side-hidden {
+		grid-template-columns: 1fr;
+		grid-template-rows: minmax(0, 1fr);
+	}
+}

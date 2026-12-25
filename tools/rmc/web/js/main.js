@@ -19,6 +19,32 @@ const ctx = { store, meta: {} };
 
 const $ = (id) => document.getElementById(id);
 
+// ---- 节点侧栏 --------------------------------------------------------------
+// 节点选择是低频操作；默认收起，把横向空间留给仪表台和图表。用户手动展开后
+// 记住偏好（localStorage 不可用时只影响持久化，不影响本次切换）。
+const mainEl = document.querySelector('main');
+const sidePanel = $('node-side');
+const btnSidebar = $('btn-sidebar');
+
+function applySidebar(open) {
+	mainEl?.classList.toggle('side-hidden', !open);
+	if (sidePanel) sidePanel.hidden = !open;
+	btnSidebar?.classList.toggle('active', open);
+	btnSidebar?.setAttribute('aria-expanded', open ? 'true' : 'false');
+	try {
+		localStorage.setItem('rmc.web.nodeSidebar', open ? '1' : '0');
+	} catch { /* 隐私模式等不可写 */ }
+}
+
+let sidebarOpen = false;
+try {
+	sidebarOpen = localStorage.getItem('rmc.web.nodeSidebar') === '1';
+} catch { /* 默认收起 */ }
+applySidebar(sidebarOpen);
+btnSidebar?.addEventListener('click', () => {
+	applySidebar(!!mainEl?.classList.contains('side-hidden'));
+});
+
 // ---- 等待遮罩 --------------------------------------------------------------
 //
 // 从点「连接」到节点信息显示完要走：打开串口 → SLCAN 握手 → 扫描总线（2 s）
