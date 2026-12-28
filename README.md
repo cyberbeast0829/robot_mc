@@ -15,6 +15,8 @@
 - CBA05手册：https://cyberbeast.feishu.cn/docx/ByOKdPrt9ok6DQxotXjc8apvn0c
 - CBA05购买链接：https://e.tb.cn/h.Q0feALKw3S6F5MM?tk=ZStr6Ihx2BZ
 
+原理图（立创EDA）：https://oshwhub.com/team_qppskrrx/project_uzkzkzee
+
 ## 构建
 
 ```bash
