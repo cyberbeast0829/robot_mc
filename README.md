@@ -12,8 +12,8 @@
   配置和标定都会保留**。
 
 适配关节模组信息：
-- CBA03手册：https://cyberbeast.feishu.cn/docx/EUvKde8aFomfRhx26PLc6HLCnSc
-- CBA03购买链接：https://e.tb.cn/h.jri24cGq0P2aCrb?tk=5B6k69WASyu
+- CBA05手册：https://cyberbeast.feishu.cn/docx/ByOKdPrt9ok6DQxotXjc8apvn0c
+- CBA05购买链接：https://e.tb.cn/h.Q0feALKw3S6F5MM?tk=ZStr6Ihx2BZ
 
 ## 构建
 
