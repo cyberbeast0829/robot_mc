@@ -15,7 +15,7 @@
 - CBA03手册：https://cyberbeast.feishu.cn/docx/EUvKde8aFomfRhx26PLc6HLCnSc
 - CBA03购买链接：https://e.tb.cn/h.jri24cGq0P2aCrb?tk=5B6k69WASyu
 
-原理图（立创EDA）：https://oshwhub.com/team_qppskrrx/project_ibjbveqi
+原理图（立创EDA）和BOM：见hardware目录。
 
 ## 构建
 
