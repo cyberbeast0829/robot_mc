@@ -524,6 +524,48 @@ TU 调用，而是 **flash 等待 + ICACHE 未命中（约 2.7 拍/指令）** �
   的安培域形式：`i_q = clamp(i_q, (v_max−v)·vel_gain, (−v_max−v)·vel_gain)`；
   高速时把推力压向刹车侧，超过 `v_max` 不再有超速方向余量。
 
+### 多圈位置：整数绝对位置 + 滑动局部坐标系（2026-12 修复）
+
+**绝对位置只允许用整数计数。** `EncoderStruct.count_multi` 是 `int64`
+（`turns * ENC_CPR + count_wrapped`），覆盖整个 int32 `turns` 范围，旧的
+`int32 count_multi` 在 ±32768 电机圈会回绕。`angle_multiturn` 是历史 float
+遥测字段（`2π·count/CPR`）：256 圈后尾数开始丢计数，15000 圈时步长约 81 个
+count，**禁止**它再进入位置环、阻抗、软限位、状态位或标定；`tools/test_position_law.c`
+把这个边界和 `count_multi` 的 int64 范围都固定成回归。
+
+**控制层用局部坐标系。** `controller.pos_origin_counts` 是 int64 整数原点，
+`pos_origin_out_rad` 是它的输出轴绝对 rad（double 换算，GR/单位换算也用 double）。
+`motion_control()` 每拍调用 `motion_frame_sync()`：转子离原点超过
+`POS_FRAME_MAX_TURNS = 32` 圈时，原点跟到当前计数，并把所有局部位置状态一起
+平移（`pos_trap`、`pos_scurve`、`pos_filter`、`pos_hold_des`、`inertia_pos_start`；
+速度/加速度/时间不变）。因此局部位置和局部目标始终只有几十圈量级，float 分辨率
+≤ 0.5 个编码器计数，和累计圈数无关。协议层的 `controller.p_des` 仍保持“绝对输出轴
+rad”语义；控制用 `p_des_local`（float 协议）或精确 `p_target_counts` +
+`p_target_from_counts`（CANopen CSP/PP）得到局部目标。停止/故障/重新使能时
+`zero_commands()` 使局部坐标系失效，下一次 `motion_control()` 按当前位置重建。
+
+**误差、限位和上报。** `position_law.h` 提供纯函数：先做 int64 计数差，再乘
+`2π/(CPR·GR)` 转 float；软限位的动态走廊规则用 `pl_pos_cmd_clamp_counts()` 在
+计数域实现。CI402 的 CSP/PP 目标（含 0x60B0 offset/相对 PP）、0x607D/config
+限位、0x6067 到位窗口、0x6062/0x6064/0x60F4 都用计数域计算和用户单位 double
+换算；CSP 帧间前馈用相邻目标计数差，不再对两个巨大绝对 float 做减法。
+`motion_law.h` 的规划器有 `ml_*_translate()`，原点平移时状态连续；`TRAP_TRAJ`
+从上一拍实际规划输出续接（原实现把 `p_des` 当起点，目标变化时 `dx=0` 会直接
+跳到目标）。
+
+**其他位置消费者。** 标定、齿槽标定和惯量标定各自在动作开始捕获一个局部原点
+（`CalStruct/CoggingCalStruct.pos_origin_counts`），只用计数差的小角度；齿槽的
+`start_abs` 也改成 int64，表索引计算不再在 ±32768 圈溢出。`foc.c` 的
+`torque_control()` 用 `p_des_local - theta_mech_local`；`theta_mech` 绝对 float
+只保留给遥测。
+
+**协议边界（未变，但不能混为一谈）。** CANopen 的 0x607A 是 int32 输出轴用户
+单位，修好后主站目标/反馈都能到 1 个用户单位（默认 1/65536 输出圈）；CYBERBEAST
+CSP 的线上目标是 float32 输出 deg，MIT 的 `p_des` 是 16 位定标（默认 ±12.5 rad
+输出），累计几千圈后主站侧本身无法表达细的绝对目标。固件内部精度已经与圈数
+无关，但这两条 float 协议的绝对坐标限制需要协议层局部坐标/精确帧或回零才能
+消除，不能靠内部 float 修复。
+
 ### 自适应窗口最小二乘测速（取代外环 PLL）
 
 运行期速度反馈不用 PLL，而是 `position_sensor.c` 的
@@ -1032,7 +1074,7 @@ ASCII、动作端点为 `function` 类型，可直接被 SDK 的 `cb_jsondesc_pa
 
 自动检查：`make check`（生成物/文档最新 + `tools/repo_contracts.py`）、
 `make hosttest`（`Makefile` 列出的全部 C 主机测试：prefs/CAN/运动/保护律/
-编解码/endpoint 协议/CANopen/CiA402）、`make`（编译+链接）。`make hosttest`
+编解码/endpoint 协议/CANopen/CiA402/精确多圈位置）、`make`（编译+链接）。`make hosttest`
 的覆盖内容由 `Makefile` 和 `tools/test_*.c` 维护，本文不再复制清单；新增/改动
 协议、保护律或持久化时补对应 host 测试。
 

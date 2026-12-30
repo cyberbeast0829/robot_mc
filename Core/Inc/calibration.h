@@ -152,6 +152,7 @@ typedef struct{
 	float theta_start;								// cal start angle (averaged)
 	float theta_end;								// settled angle after the rotation
 	float angle_sum;								// encoder averaging accumulator
+	int64_t pos_origin_counts;						// local-frame origin for calibration position samples
 	int angle_count;								// encoder averaging samples
 	uint8_t order_stage;							// order_phases() sub-stage: settle / ramp / hold
 	int ezero;

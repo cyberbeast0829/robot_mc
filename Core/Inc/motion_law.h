@@ -301,6 +301,23 @@ typedef struct{
 	uint8_t seeded;
 } ml_posf_t;
 
+/* ---- 局部坐标系平移（多圈位置修复） ---------------------------------------
+ * 外层控制用局部坐标系：局部位置 = 绝对整数计数差 -> float。原点随转子滑动，
+ * 平移原点时所有位置状态必须一起平移，速度/加速度/时间不变。d 是"新局部 =
+ * 旧局部 + d"，调用方传入 -origin_shift。纯算术，host 可测。 */
+static inline void ml_trap_translate(ml_trap_t *tr, float d)
+{
+	tr->xi += d;
+	tr->xf += d;
+	tr->goal += d;
+	tr->y_accel += d;
+}
+
+static inline void ml_posf_translate(ml_posf_t *f, float d)
+{
+	f->pos += d;
+}
+
 /* 与 ODrive 的 sign_hard 一致：-0.0 也算负号（否则 dx == 0 的边界会翻方向） */
 static inline float ml_sign_hard(float v)
 {
@@ -456,6 +473,13 @@ typedef struct{
 	double seg_t;
 	ml_sseg_t s[ML_SCURVE_MAX_SEG];
 } ml_scurve_t;
+
+static inline void ml_scurve_translate(ml_scurve_t *sc, float d)
+{
+	sc->x += d;
+	sc->goal += d;
+	sc->seg_x0 += d;
+}
 
 static inline void ml_scurve_reset(ml_scurve_t *sc, float x, float v)
 {

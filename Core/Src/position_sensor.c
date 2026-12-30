@@ -9,6 +9,7 @@
 #include "position_sensor.h"
 #include "math_ops.h"
 #include "motion_law.h"
+#include "position_law.h"
 #include "hw_config.h"
 #include "user_config.h"
 #include "timing.h"
@@ -172,12 +173,14 @@ int ps_finish_sample(EncoderStruct * encoder, float dt){
 		first_sample = 1;
 	}
 
-	/* Multi-turn position, exact in integer counts (good for +/-32768 turns
-	 * before overflowing), and in radians for the rest of the firmware.
+	/* Multi-turn position, exact in int64 counts (covers the full int32 turn
+	 * range), and in float radians for legacy telemetry only.  Control code
+	 * must use count_multi/local differences, never angle_multiturn: the
+	 * single-precision angle loses resolution after 2^24 counts = 256 turns.
 	 * count_buff 改成环形：新样本写 head，19 拍的历史只花一次写（原来的
 	 * 19 字搬移约等于这个函数 15% 的访存）。count_multi 就是原来
 	 * count_buff[0] 的值，所以 cogging.c 照旧按它对表。 */
-	const int count_multi = count_wrapped + ENC_CPR*encoder->turns;
+	const int64_t count_multi = pl_count_abs(encoder->turns, count_wrapped, ENC_CPR);
 	encoder->count_multi = count_multi;
 	encoder->angle_multiturn = TWO_PI_F*(float)count_multi*INV_CPR;
 
@@ -585,14 +588,15 @@ void ps_set_m_zero(int32_t v){
 	 * 整段挡住控制中断：ISR 每 25 us 读这些变量，不能让它看到半更新的状态；同时
 	 * 把 old_angle 设成新角度，免得下一帧的 rollover 检测把这次跳变当成转子转了
 	 * 一整圈（那又会差一圈）。坐标换算是纯算术，全程不碰 SPI。 */
-	int32_t turns, old_counts, new_counts;
+	int32_t turns, new_counts;
+	int64_t old_counts;
 	int32_t count_now;
 	float angle;
 
 	NVIC_DisableIRQ(PWM_ISR);
 	turns = comm_encoder.turns;
 	count_now = comm_encoder.count;
-	old_counts = turns*(int32_t)ENC_CPR + comm_encoder.count_wrapped;
+	old_counts = (int64_t)turns*(int64_t)ENC_CPR + (int64_t)comm_encoder.count_wrapped;
 	new_counts = dg_mod(count_now - v, (int32_t)ENC_CPR);
 	angle = TWO_PI_F*((float)new_counts)/((float)ENC_CPR);
 
@@ -606,13 +610,18 @@ void ps_set_m_zero(int32_t v){
 	for(int i = 0; i < N_POS_SAMPLES; i++){comm_encoder.count_buff[i] = new_counts;}
 	comm_encoder.count_head = 0;
 	comm_encoder.count_multi = new_counts;
+	/* The coordinate system just changed: the control layer must re-anchor its
+	 * local frame on the next motion_control(). */
+	controller.pos_frame_valid = 0;
+	controller.p_target_from_counts = 0;
+	controller.p_des_local = 0.0f;
 	ps_reset_pll(&comm_encoder);		/* 速度别从这次跳变里算出来 */
 
 	if(turns > 30000 || turns < -30000){
 		GEAR_REF_VALID = 0;		/* 多圈计数装不下这个位移，参考作废（重新 capture） */
 		GEAR_ZERO_COUNT = 0;
 	}else{
-		GEAR_ZERO_COUNT -= old_counts - new_counts;
+		GEAR_ZERO_COUNT -= (int32_t)(old_counts - (int64_t)new_counts);
 	}
 	NVIC_EnableIRQ(PWM_ISR);
 
@@ -622,4 +631,3 @@ void ps_set_m_zero(int32_t v){
 	 * 由 action.gear_capture 显式触发；代价是清零后记忆窗口不再以零点为中心
 	 * （窗口中心 = gear_zero_count/CPR），需要居中时再跑一次 capture。 */
 }
-

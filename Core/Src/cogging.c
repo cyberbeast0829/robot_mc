@@ -28,6 +28,7 @@
 #include "user_config.h"
 #include "hw_config.h"
 #include "math_ops.h"
+#include "position_law.h"
 
 /* COG_N 必须整除编码器一圈的计数（索引直接用 count % ENC_CPR） */
 _Static_assert((ENC_CPR % COG_N) == 0, "COG_N 必须整除 ENC_CPR");
@@ -98,10 +99,10 @@ static float sweep_seconds(void)
  * count + M_ZERO ≡ 0 (mod COG_STEP)。 */
 static void cog_begin_point(uint8_t pass, uint16_t index)
 {
-	int32_t target_abs = cogging_cal.start_abs + (int32_t)index * (int32_t)COG_STEP;
-	float scale = TWO_PI_F / ((float)ENC_CPR * cogging_cal.gr);
-
-	cogging_cal.p_tgt = (float)target_abs * scale;
+	int64_t target_abs = cogging_cal.start_abs + (int64_t)index * (int64_t)COG_STEP;
+	int64_t delta = target_abs - cogging_cal.pos_origin_counts;
+	cogging_cal.p_tgt = (float)((double)delta * POS_D_TWO_PI
+	                            / ((double)ENC_CPR * (double)cogging_cal.gr));
 	cogging_cal.index = index;
 	cogging_cal.pass = pass;
 	cogging_cal.t_point = 0;
@@ -280,10 +281,11 @@ int cogging_cal_step(ControllerStruct *controller, const EncoderStruct *encoder)
 		 * start_bin 是第 0 个点在**表里**的索引（运行时按绝对计数查表）：
 		 * 第 i 个点的物理格是 (start_bin + i) mod COG_N，不是 i —— hold 法存表
 		 * 必须用它，否则整张表会被旋转一个随机的 k0 格。 */
-		int64_t k = (int64_t)encoder->count_multi + (int64_t)M_ZERO;
+		cogging_cal.pos_origin_counts = encoder->count_multi;
+		int64_t k = encoder->count_multi + (int64_t)M_ZERO;
 		if (k < 0) { k -= (int64_t)(COG_STEP - 1); }		// 负数也要向下取整
 		k /= (int64_t)COG_STEP;
-		cogging_cal.start_abs = (int32_t)(k * (int64_t)COG_STEP) - M_ZERO;
+		cogging_cal.start_abs = k * (int64_t)COG_STEP - (int64_t)M_ZERO;
 		int32_t kb = (int32_t)(k % (int64_t)COG_N);
 		if (kb < 0) { kb += COG_N; }
 		cogging_cal.start_bin = (uint16_t)kb;
@@ -296,7 +298,11 @@ int cogging_cal_step(ControllerStruct *controller, const EncoderStruct *encoder)
 	}
 
 	const float inv_gr = 1.0f / cogging_cal.gr;
-	const float p_meas = encoder->angle_multiturn * inv_gr;
+	/* 齿槽标定只覆盖一个转子圈，计数差远小于 2^24；用局部 float 换算，
+	 * 避免在 40 kHz 标定中断里每拍跑软件双精度。 */
+	const int32_t local_counts = (int32_t)(encoder->count_multi
+	                                       - cogging_cal.pos_origin_counts);
+	const float p_meas = (float)local_counts * (TWO_PI_F / (float)ENC_CPR) * inv_gr;
 	const float v_meas = encoder->pll_velocity * inv_gr;
 
 	switch (cogging_cal.state) {

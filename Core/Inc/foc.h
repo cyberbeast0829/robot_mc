@@ -71,7 +71,8 @@ typedef struct{
     uint32_t i_min_low_ticks;                               // 低边采样窗口阈值（tick）= I_SAMPLE_MIN_LOW_FRAC*AR，初始化时换算一次
     uint8_t pcl_check_needed;                               // 上一拍写下的占空比里有低于阈值的相 → 本拍 analog_sample 要扫低边窗口
     float v_bus, v_bus_filt;                                // DC link voltage
-    float theta_mech, theta_elec;                           // Rotor mechanical and electrical angle
+    float theta_mech, theta_elec;                           // Rotor mechanical (absolute, telemetry only) and electrical angle
+    float theta_mech_local;                                 // Rotor mechanical angle in the local position frame (control)
     float dtheta_mech, dtheta_elec;                         // Rotor mechanical and electrical angular velocity
     float i_d, i_q, i_q_filt, i_d_filt;                     // D/Q currents
     float v_d, v_q;                                         // D/Q voltages
@@ -138,17 +139,35 @@ typedef struct{
     float vel_integ;                                        // velocity loop integrator (A)
     float pos_err, vel_err;                                 // last loop errors (telemetry)
     float pos_ff;                                           // CSP frame-to-frame velocity feedforward
-    float pos_ff_last;                                      // previous CSP position command (output rad)
+    float pos_ff_last;                                      // previous CSP absolute position command (output rad)
     int32_t pos_ff_cycle;                                   // loop_count of the previous CSP frame
     float pos_fault_t;                                      // following-error fault debounce timer (s)
     uint32_t dither_phase;                                  // 低速 dither 的相位累加器（config.dither_*）
+
+    /* ---- 精确多圈位置 / 滑动局部坐标系 --------------------------------
+     * p_des 仍是"绝对输出轴 rad"（协议兼容与 telemetry.p_des 用），但控制
+     * 只用 p_des_local / p_target_counts。绝对位置来自 encoder->count_multi
+     * 的 int64 计数；pos_origin_counts 是当前局部坐标系的整数原点，控制层在
+     * 转子离开原点超过阈值时按整圈平移所有位置状态，保证局部 float 始终只有
+     * 几十圈量级，分辨率 ≤ 0.5 count。 */
+    float p_des_local;                                      // 当前目标在局部坐标系里的输出轴 rad
+    float p_des_local_src;                                  // 上次换算 p_des_local 时的绝对 p_des
+    uint32_t p_des_local_src_seq;                           // 上次换算时的 pos_frame_seq
+    int64_t p_target_counts;                                // 精确绝对目标（电机端 counts，CSP/PP）
+    uint8_t p_target_from_counts;                           // 1 = p_target_counts 有效且优先于 p_des_local
+    int64_t pos_origin_counts;                              // 局部坐标系原点（电机端 counts）
+    double pos_origin_out_rad;                              // 原点对应的输出轴绝对 rad（double 换算缓存）
+    uint32_t pos_frame_seq;                                 // 原点每变一次 +1（缓存失效用）
+    uint8_t pos_frame_valid;                                // 0 = 下一拍要按当前位置重新建原点
 
     /* ---- 位置软限位的“界外冻结”（见 motion.c 的 motion_seed / CTRL_POSITION 分支）----
      * 切到 CSP 时如果实测位置已经在 [P_MIN,P_MAX] 外，不去追被钳到边界的 p_des
      * （那等于强制把关节拉回限位），而是零速保持原地；主站给出新目标
      * （p_des 变化）或关节自己回到界内后恢复跟踪。 */
     uint8_t pos_hold;                                       // 1 = 界外冻结中
-    float pos_hold_des;                                     // 冻结时的 p_des 快照（判“新目标”）
+    float pos_hold_des;                                     // 冻结时的局部 p_des 快照
+    float pos_hold_des_abs;                                 // 冻结时的绝对 p_des（float 协议判“新目标”）
+    int64_t pos_hold_target_counts;                          // 冻结时的精确目标 counts（CSP/PP 判“新目标”）
     uint8_t pos_deadband_hold;                              // CSP 到位保持死区内（config.pos_deadband）
 
     /* ---- 输入整形（config.input_mode；见 motion_law.h / motion.c）----

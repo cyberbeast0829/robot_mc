@@ -14,6 +14,7 @@
 #include "user_config.h"
 #include "cogging.h"
 #include "mtpa_law.h"
+#include "position_law.h"
 #include "phase_current_law.h"
 #include "dtc_comp.h"
 #include "timing.h"
@@ -1003,7 +1004,9 @@ void torque_control(ControllerStruct *controller){
 	}
 
 	controller->t_ff_filt = 0.9f*controller->t_ff_filt + 0.1f*t_ff;
-    float torque_des = controller->kp*(controller->p_des - controller->theta_mech) + controller->t_ff_filt + controller->kd*(controller->v_des - controller->dtheta_mech);
+    float torque_des = controller->kp*(controller->p_des_local - controller->theta_mech_local)
+                     + controller->t_ff_filt
+                     + controller->kd*(controller->v_des - controller->dtheta_mech);
     {
         /* MTPA：电流上限在"SPM 等价 i_q"域里是 i_q_peak —— 实际电流圆上还能多出
          * 这份转矩（= telemetry.mtpa_gain），饱和时就是峰值转矩提升。
@@ -1134,7 +1137,25 @@ void zero_commands(ControllerStruct * controller){
 	 * 重新判断（见 motion_seed） */
 	controller->pos_hold = 0;
 	controller->pos_hold_des = 0;
+	controller->pos_hold_des_abs = 0;
+	controller->pos_hold_target_counts = 0;
 	controller->pos_deadband_hold = 0;
+
+	/* 位置坐标系和精确目标属于上一个运行段：下一次 motion_control 按当前
+	 * 计数重新建立局部原点；64 位目标必须在 PWM 中断看不到半更新状态前清掉 */
+	uint32_t primask = __get_PRIMASK();
+	__disable_irq();
+	controller->p_des_local = 0;
+	controller->p_des_local_src = 0;
+	controller->p_des_local_src_seq = 0;
+	controller->theta_mech_local = 0;
+	controller->pos_origin_counts = 0;
+	controller->pos_origin_out_rad = 0;
+	controller->pos_frame_seq++;
+	controller->pos_frame_valid = 0;
+	controller->p_target_counts = 0;
+	controller->p_target_from_counts = 0;
+	__set_PRIMASK(primask);
 
 	/* 正在跑的惯量标定必须中止：离开 MOTOR_MODE 后 motion_control() 不再被调用，
 	 * 状态会停在半路，下次进电机模式时从半个台阶"续跑"，测出来的 J 是错的 */
@@ -1164,12 +1185,27 @@ void zero_commands(ControllerStruct * controller){
  * 当前位置 15 时，目标 12 是合法的"往界内"指令，不能被钳成 10；而比 15 更外
  * 的目标要挡掉。控制层每拍还会用 ml_pos_cmd_clamp() 再算一次，因为位置在动，
  * 写入口那一刻的界可能已经变了。 */
+static double pos_now_out_rad_d(void)
+{
+	/* count_multi is written by the control ISR; snapshot it atomically. */
+	uint32_t primask = __get_PRIMASK();
+	__disable_irq();
+	int64_t counts = comm_encoder.count_multi;
+	__set_PRIMASK(primask);
+	double gr = (GR > 0.0f) ? (double)GR : 1.0;
+	return pl_counts_to_out_rad_d(counts, ENC_CPR, 1.0 / gr);
+}
+
 static void pos_cmd_range(float *lo, float *hi)
 {
-	float gr = GR;
-	float p = comm_encoder.angle_multiturn / ((gr > 0.0f) ? gr : 1.0f);
-
-	ml_pos_cmd_range(p, P_MIN, P_MAX, lo, hi);
+	*lo = -3.40282347e+38f;
+	*hi =  3.40282347e+38f;
+	if (!(P_MAX > P_MIN)) { return; }
+	double p = pos_now_out_rad_d();
+	*lo = P_MIN;
+	*hi = P_MAX;
+	if (p > (double)P_MAX) { *hi = (float)p; }		// 正限位外：不得比现在更外
+	else if (p < (double)P_MIN) { *lo = (float)p; }	// 负限位外同理
 }
 
 float pos_cmd_lo(void)

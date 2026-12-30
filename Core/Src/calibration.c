@@ -9,11 +9,20 @@
 #include "calibration.h"
 #include "cal_status.h"
 #include "hw_config.h"
+#include "position_law.h"
 #include "user_config.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include "usart.h"
 #include "math_ops.h"
+
+/* 标定只需要小范围角度差；用当前段起点做局部原点，避免高圈数下绝对
+ * angle_multiturn 的 float 分辨率退化。 */
+static float cal_local_angle(const EncoderStruct *encoder, const CalStruct *cal)
+{
+	return (float)((double)(encoder->count_multi - cal->pos_origin_counts)
+	               * POS_D_TWO_PI / (double)ENC_CPR);
+}
 
 /* CANopen 0x2012 的镜像源，由 run_fsm_slow() 每轮更新 */
 uint8_t cal_status_state = CAL_STATE_IDLE;
@@ -106,6 +115,7 @@ void order_phases(EncoderStruct *encoder, ControllerStruct *controller, CalStruc
 		cal_msg_push(cal, CAL_MSG_CHECK_PHASE, 0, 0, 0.0f, 0.0f);
 		cal->started = 1;
 		cal->start_count = loop_count;
+		cal->pos_origin_counts = encoder->count_multi;
 		cal->order_stage = 0;
 		cal->angle_sum = 0.0f;
 		cal->angle_count = 0;
@@ -126,7 +136,7 @@ void order_phases(EncoderStruct *encoder, ControllerStruct *controller, CalStruc
 				controller->i_q_des = 0.0f;
 				commutate_open_loop(controller, &cal->cal_position);
 				if(cal->time >= T1 - CAL_ORDER_AVG_S){
-					cal->angle_sum += encoder->angle_multiturn;
+					cal->angle_sum += cal_local_angle(encoder, cal);
 					cal->angle_count++;
 					cal->theta_start = cal->angle_sum/(float)cal->angle_count;
 				}
@@ -152,11 +162,11 @@ void order_phases(EncoderStruct *encoder, ControllerStruct *controller, CalStruc
 				{
 					float frac = (cal->time - T1)/(t_ramp_end - T1);
 					if((cal->angle_count == 0) && (frac >= CAL_ORDER_FRAC_LO)){
-						cal->theta_start = encoder->angle_multiturn;
+						cal->theta_start = cal_local_angle(encoder, cal);
 						cal->angle_count = 1;
 					}
 					if((cal->angle_count == 1) && (frac >= CAL_ORDER_FRAC_HI)){
-						cal->theta_end = encoder->angle_multiturn;
+						cal->theta_end = cal_local_angle(encoder, cal);
 						cal->angle_count = 2;
 					}
 				}
@@ -232,6 +242,7 @@ void calibrate_encoder(EncoderStruct *encoder, ControllerStruct *controller, Cal
 			cal_msg_push(cal, CAL_MSG_START_LIN, 0, 0, 0.0f, 0.0f);
 			cal->started = 1;
 			cal->start_count = loop_count;
+			cal->pos_origin_counts = encoder->count_multi;
 			cal->next_sample_time = T1;
 			cal->sample_count = 0;
 		}
@@ -246,7 +257,7 @@ void calibrate_encoder(EncoderStruct *encoder, ControllerStruct *controller, Cal
         controller->i_q_des = 0.0f;
         commutate_open_loop(controller, &cal->cal_position);
 
-    	cal->theta_start = encoder->angle_multiturn;
+        cal->theta_start = cal_local_angle(encoder, cal);
     	cal->next_sample_time = cal->time;
     	return;
 
@@ -726,4 +737,3 @@ void measure_lr(EncoderStruct *encoder, ControllerStruct *controller, CalStruct 
 			break;
 	}
 }
-

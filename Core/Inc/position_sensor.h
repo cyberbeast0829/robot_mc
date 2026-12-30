@@ -38,9 +38,12 @@ typedef struct{
 	float angle_singleturn, old_angle, angle_multiturn, elec_angle, velocity, elec_velocity, ppairs;
 	float velocity_diff;			// 旧的 19 拍整数差分（只做诊断/对照；噪声大，见 ps_finish_sample）
 	int raw, count, turns;
-	int count_buff[N_POS_SAMPLES];		// multi-turn position history (ring, newest at count_head), for the velocity calculation
+	int64_t count_buff[N_POS_SAMPLES];	// exact multi-turn count history (ring, newest at count_head), for legacy velocity_diff
 	int32_t vel_blk[VEL_BLK_MAX];		// 4 kHz 块计数（整数：最小二乘的累加要精确，见 ml_ls_t）
-	int count_multi;					// newest multi-turn count (= the old count_buff[0]); cogging uses this as its table index
+	int64_t count_multi;				// exact absolute motor counts: turns*ENC_CPR + count_wrapped.
+										// int64 because +/-32768 turns no longer fits int32.
+										// This is the single source of truth for multi-turn position;
+										// angle_multiturn is legacy float telemetry only.
 	uint8_t count_head;					// ring head: slot holding the newest sample
 	int count_wrapped;					// single-turn count in [0, ENC_CPR), input of the velocity PLL
 	int m_zero, e_zero;

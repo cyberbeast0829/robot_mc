@@ -62,7 +62,8 @@ typedef struct{
 	uint32_t t_point;				// 当前点的计时 / sweep 的圈内计时（控制周期）
 	uint32_t t_rev;					// sweep 一圈的周期数
 	uint16_t settle_cnt;			// 位置误差连续在阈值内的周期数 / 反向后的跳过计数
-	int32_t  start_abs;				// 第 0 个点的绝对计数（config.m_zero 坐标系）
+	int64_t  start_abs;				// 第 0 个点的绝对计数（config.m_zero 坐标系，int64）
+	int64_t  pos_origin_counts;		// 标定位置局部坐标系原点（电机端 counts）
 	uint16_t start_bin;				// 第 0 个点对应的表索引（hold 法存表要用，见 cog_record）
 	float    gr;					// 标定开始时的齿轮比（中途改动不会打乱目标）
 	float    p_tgt;					// 目标位置（输出轴 rad；hold = 点，sweep = 连续斜坡）

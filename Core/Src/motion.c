@@ -18,6 +18,7 @@
 
 #include "foc.h"
 #include "motion_law.h"
+#include "position_law.h"
 #include "cogging.h"
 #include "user_config.h"
 #include "hw_config.h"
@@ -74,6 +75,105 @@ static float inv_gear_ratio(void)
 {
 	float gr = GR;
 	return (gr > 0.0f) ? (1.0f / gr) : 1.0f;
+}
+
+/* ---- 精确多圈位置 / 局部坐标系 ------------------------------------------
+ * count_multi 是 int64 绝对电机计数；控制只使用"当前计数 - 局部原点"这个
+ * 整数差再转 float。原点随转子平移，使局部角度始终只有几十圈，float 分辨率
+ * 保持在 0.5 count 以内。p_des 仍是绝对输出轴 rad（协议/遥测兼容），局部
+ * 目标由绝对目标换算得到。 */
+#define POS_FRAME_MAX_TURNS 32
+
+static double motion_inv_gr_d(void)
+{
+	float g = GR;
+	return (g > 0.0f) ? (1.0 / (double)g) : 1.0;
+}
+
+static float motion_local_position(const ControllerStruct *controller,
+                                   const EncoderStruct *encoder, float inv_gr)
+{
+	/* motion_frame_sync() 保证差值不超过 POS_FRAME_MAX_TURNS 圈，远小于
+	 * 2^24，先转 int32 再转 float 是精确的；这里不用软件双精度。 */
+	const int32_t d = (int32_t)(encoder->count_multi - controller->pos_origin_counts);
+	return (float)d * (TWO_PI_F / (float)ENC_CPR) * inv_gr;
+}
+
+static float motion_target_local_counts(const ControllerStruct *controller, float inv_gr)
+{
+	(void)inv_gr;
+	return (float)(pl_delta_counts_to_rad_d(controller->p_target_counts
+	                                        - controller->pos_origin_counts, ENC_CPR)
+	               * motion_inv_gr_d());
+}
+
+/* p_des（绝对输出轴 rad）-> 局部 rad。只有 p_des 或原点变化时才做 double
+ * 减法，避免在 40 kHz 控制中断里每拍都跑软件双精度。 */
+static float motion_target_local_abs(ControllerStruct *controller, float inv_gr)
+{
+	if ((controller->p_des != controller->p_des_local_src)
+	    || (controller->p_des_local_src_seq != controller->pos_frame_seq)) {
+		controller->p_des_local = (float)((double)controller->p_des
+		                                  - controller->pos_origin_out_rad);
+		controller->p_des_local_src = controller->p_des;
+		controller->p_des_local_src_seq = controller->pos_frame_seq;
+	}
+	(void)inv_gr;
+	return controller->p_des_local;
+}
+
+static float motion_target_local(ControllerStruct *controller, float inv_gr)
+{
+	if ((controller->ctrl_mode == CTRL_POSITION) && controller->p_target_from_counts) {
+		float target = motion_target_local_counts(controller, inv_gr);
+		controller->p_des_local = target;
+		return target;
+	}
+	return motion_target_local_abs(controller, inv_gr);
+}
+
+static void motion_frame_translate(ControllerStruct *controller, float d)
+{
+	/* 所有局部位置状态一起平移；速度、加速度、时间不变。 */
+	controller->pos_hold_des += d;
+	controller->inertia_pos_start += d;
+	ml_trap_translate(&controller->pos_trap, d);
+	ml_posf_translate(&controller->pos_filter, d);
+	ml_scurve_translate(&controller->pos_scurve, d);
+}
+
+static void motion_frame_sync(ControllerStruct *controller,
+                              const EncoderStruct *encoder, float inv_gr)
+{
+	const int64_t now = encoder->count_multi;
+	if (!controller->pos_frame_valid) {
+		controller->pos_origin_counts = now;
+		controller->pos_origin_out_rad = pl_counts_to_out_rad_d(now, ENC_CPR, motion_inv_gr_d());
+		controller->pos_frame_seq++;
+		controller->pos_frame_valid = 1;
+		return;
+	}
+	const int64_t limit = (int64_t)POS_FRAME_MAX_TURNS * (int64_t)ENC_CPR;
+	const int64_t d = now - controller->pos_origin_counts;
+	if ((d > limit) || (d < -limit)) {
+		controller->pos_origin_counts = now;
+		controller->pos_origin_out_rad = pl_counts_to_out_rad_d(now, ENC_CPR, motion_inv_gr_d());
+		controller->pos_frame_seq++;
+		const float shift = (float)(pl_delta_counts_to_rad_d(d, ENC_CPR) * motion_inv_gr_d());
+		motion_frame_translate(controller, -shift);
+	}
+	(void)inv_gr;
+}
+
+static void motion_pos_limits_local(const ControllerStruct *controller, float *lo, float *hi)
+{
+	if (!(P_MAX > P_MIN)) {
+		*lo = -3.40282347e+38f;
+		*hi =  3.40282347e+38f;
+		return;
+	}
+	*lo = (float)((double)P_MIN - controller->pos_origin_out_rad);
+	*hi = (float)((double)P_MAX - controller->pos_origin_out_rad);
 }
 
 static int prescaler(int value)
@@ -152,11 +252,16 @@ static void motion_seed(ControllerStruct *controller, const EncoderStruct *encod
 	controller->pos_hold = 0;
 	controller->pos_deadband_hold = 0;
 	if (controller->ctrl_mode == CTRL_POSITION) {
-		float p_out = encoder->angle_multiturn * inv_gr;
-		if (ml_pos_outside(p_out, P_MIN, P_MAX)
-		    && !ml_pos_outside(controller->p_des, P_MIN, P_MAX)) {
+		float p_out = motion_local_position(controller, encoder, inv_gr);
+		float target_local = motion_target_local(controller, inv_gr);
+		float lo, hi;
+		motion_pos_limits_local(controller, &lo, &hi);
+		if (ml_pos_outside(p_out, lo, hi)
+		    && !ml_pos_outside(target_local, lo, hi)) {
 			controller->pos_hold = 1;
-			controller->pos_hold_des = controller->p_des;
+			controller->pos_hold_des = target_local;
+			controller->pos_hold_des_abs = controller->p_des;
+			controller->pos_hold_target_counts = controller->p_target_counts;
 		}
 	}
 }
@@ -236,7 +341,7 @@ static void inertia_step(ControllerStruct *controller, const EncoderStruct *enco
 		    && ((fabsf(v_out) < INERTIA_V_STOP)
 		        || (controller->inertia_cycles >= INERTIA_BRAKE_CYC))) {
 			controller->inertia_cycles = 0;
-			controller->inertia_pos_start = encoder->angle_multiturn * inv_gr;
+			controller->inertia_pos_start = motion_local_position(controller, encoder, inv_gr);
 
 			if (controller->inertia_next == INERTIA_TEST_LO) {
 				float lo = 1.5f * controller->inertia_i_break;
@@ -263,7 +368,8 @@ static void inertia_step(ControllerStruct *controller, const EncoderStruct *enco
 		const int hi_phase = (controller->inertia_state == INERTIA_TEST_HI);
 		const float i_test = hi_phase ? controller->inertia_i_hi : controller->inertia_i_lo;
 		const float t = (float)controller->inertia_cycles * DT;
-		const float travel = fabsf(encoder->angle_multiturn * inv_gr - controller->inertia_pos_start);
+		const float travel = fabsf(motion_local_position(controller, encoder, inv_gr)
+		                           - controller->inertia_pos_start);
 
 		controller->inertia_cycles++;
 		controller->i_q_des = i_test;
@@ -345,6 +451,12 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 {
 	int vel_pre = prescaler(VEL_LOOP_PRESCALER);
 	int pos_pre = prescaler(POS_LOOP_PRESCALER);
+	const float inv_gr = inv_gear_ratio();
+
+	/* 绝对位置（int64 计数）只在这里换算成局部 float；原点滑动时同步平移
+	 * 规划器/保持状态，所有控制律用的都是同一帧的局部量。 */
+	motion_frame_sync(controller, encoder, inv_gr);
+	controller->theta_mech_local = motion_local_position(controller, encoder, inv_gr);
 
 	/* 齿槽补偿标定独占控制权（与惯量标定同构）：它自己产生 i_q_des，
 	 * 不走任何控制律，也不参与外环分频 */
@@ -363,12 +475,12 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 		controller->inertia_meas = 0.0f;
 	}
 	if (controller->inertia_state != INERTIA_IDLE) {
-		inertia_step(controller, encoder, inv_gear_ratio());
+		inertia_step(controller, encoder, inv_gr);
 		return;
 	}
 
 	if (controller->ctrl_mode != controller->ctrl_mode_prev) {
-		motion_seed(controller, encoder, inv_gear_ratio());
+		motion_seed(controller, encoder, inv_gr);
 		/* 让外环在下一拍就更新，不用等满一个预分频周期 */
 		controller->vel_prescale_cnt = (uint16_t)(vel_pre - 1);
 		controller->pos_prescale_cnt = (uint16_t)(pos_pre - 1);
@@ -388,6 +500,7 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 
 	if (controller->ctrl_mode == CTRL_IMPEDANCE) {
 		/* 现有阻抗律：每拍都算，与改动前完全一致 */
+		controller->p_des_local = motion_target_local_abs(controller, inv_gr);
 		torque_control(controller);
 		/* 位置软限位的单向门（与 CSV 同一条规则，这里作用在电流指令上）：
 		 * 越过正限位只放行 i_q<=0（反向力矩 = 往回收），负限位同理。
@@ -395,9 +508,10 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 		 * 其中 kp=kd=0 的**纯力矩（CST）**最需要它 —— 它没有位置环，
 		 * 一个持续的 t_ff 会把关节一路推出 config.p_min/p_max。
 		 * MIT 的 p_des 已经被钳在限位内、弹簧本身就给反向力矩，通常不动作。 */
+		float lo, hi;
+		motion_pos_limits_local(controller, &lo, &hi);
 		controller->i_q_des = ml_pos_dir_gate(controller->i_q_des,
-		                                      encoder->angle_multiturn * inv_gear_ratio(),
-		                                      P_MIN, P_MAX);
+		                                      controller->theta_mech_local, lo, hi);
 		controller->i_q_ref = controller->i_q_des;	// 保持镜像，切模式时无扰
 		controller->vel_update = 0;
 		controller->pos_update = 0;
@@ -418,7 +532,6 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 	}
 
 	if (controller->vel_update) {
-		const float inv_gr = inv_gear_ratio();
 		const float dt_v = (float)vel_pre * DT;		// 速度环周期
 		const float dt_p = dt_v * (float)pos_pre;	// 位置环周期
 		/* 外环用测速的**短窗口**版本（滞后小、噪声经 vel_gain 后仍可忽略），
@@ -436,15 +549,21 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 			controller->pos_fault_t = 0.0f;
 			controller->pos_deadband_hold = 0;
 		} else if ((controller->ctrl_mode == CTRL_POSITION) && controller->pos_update) {
-			const float p_meas = encoder->angle_multiturn * inv_gr;
+			const float p_meas = controller->theta_mech_local;
+			const float target_local = motion_target_local(controller, inv_gr);
+			controller->p_des_local = target_local;
+			float lo, hi;
+			motion_pos_limits_local(controller, &lo, &hi);
 
 			/* 界外冻结：切到 CSP 时实测位置已经在限位外的话，p_des 会被钳到边界，
 			 * 追它就等于"强制把关节拉回限位"。冻结期间只做零速保持；主站给出
 			 * 新目标（p_des 变化）或关节自己回到界内，就恢复正常跟踪。 */
 			int holding = controller->pos_hold;
 			if (holding) {
-				if ((controller->p_des != controller->pos_hold_des)
-				    || !ml_pos_outside(p_meas, P_MIN, P_MAX)) {
+				const int target_changed = controller->p_target_from_counts
+					? (controller->p_target_counts != controller->pos_hold_target_counts)
+					: (controller->p_des != controller->pos_hold_des_abs);
+				if (target_changed || !ml_pos_outside(p_meas, lo, hi)) {
 					holding = 0;
 					controller->pos_trap.planned = 0;		/* 恢复时从当前位置重新起步 */
 					controller->pos_scurve.planned = 0;
@@ -468,7 +587,7 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 				/* 软限位：界内钳到 [P_MIN,P_MAX]；界外放宽到当前位置这一侧
 				 * （目标 12、当前 15、限位 0..10 时允许 12，但不允许比 15 更外）。
 				 * 规则见 motion_law.h 的 ml_pos_cmd_range() */
-				float p_des = ml_pos_cmd_clamp(controller->p_des, p_meas, P_MIN, P_MAX);
+				float p_des = ml_pos_cmd_clamp(target_local, p_meas, lo, hi);
 
 				/* 输入整形：POS_FILTER / TRAP_TRAJ 给出自己的 (位置, 速度) 设定，
 				 * 速度同时作为位置环前馈取代帧间差分的 pos_ff（两者叠加会过冲） */
@@ -486,6 +605,15 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 					                                 ml_limit_or(TRAP_ACCEL_LIMIT, ACCEL_LIMIT));
 					const float trap_d = ml_limit_or(controller->pp_decel_limit,
 					                                 ml_limit_or(TRAP_DECEL_LIMIT, DECEL_LIMIT));
+					/* 目标变化/原点平移后从上一拍的实际规划输出续接，而不是
+					 * 从新目标本身起步（否则 dx=0，轨迹会直接跳到目标）。 */
+					if (controller->pos_trap.planned) {
+						ml_trap_eval(&controller->pos_trap, controller->pos_trap.t,
+						             &p_track, &v_ff, NULL);
+					} else {
+						p_track = p_meas;
+						v_ff = 0.0f;
+					}
 					(void)ml_trap_step(&controller->pos_trap, dt_p, p_des,
 					                   trap_v, trap_a, trap_d,
 					                   &p_track, &v_ff);
@@ -581,9 +709,12 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 		 * CSP 的位置环本来就会被目标钳位拉回来，这里一般不动。
 		 * 用实测位置判方向，并且就地夹住 v_setpoint（= 斜坡状态），
 		 * 这样限位解除时不会从旧的正向设定值突然冲出去。 */
-		controller->v_setpoint = ml_pos_dir_gate(controller->v_setpoint,
-		                                         encoder->angle_multiturn * inv_gr,
-		                                         P_MIN, P_MAX);
+		{
+			float lo, hi;
+			motion_pos_limits_local(controller, &lo, &hi);
+			controller->v_setpoint = ml_pos_dir_gate(controller->v_setpoint,
+			                                         controller->theta_mech_local, lo, hi);
+		}
 
 		controller->vel_err = controller->v_setpoint - v_meas;
 		{

@@ -29,8 +29,10 @@
 #include "cia402_law.h"
 #include "foc.h"
 #include "fsm.h"
+#include "hw_config.h"
 #include "math_ops.h"
 #include "motion_law.h"
+#include "position_law.h"
 #include "structs.h"
 #include "user_config.h"
 
@@ -79,7 +81,7 @@ static int8_t mode_active;
 static uint8_t pp_prev_bit4;
 static uint8_t pp_ack;
 static uint8_t pp_moving;
-static float pp_target_out;
+static int64_t pp_target_counts;
 static uint16_t pp_settle_ms;
 
 /* target-reached debounce (velocity modes) */
@@ -96,7 +98,7 @@ static uint32_t rt_last_cycle;
 static uint32_t rt_dt_ms;
 
 /* CSP frame-to-frame feedforward */
-static float csp_prev_target;
+static int64_t csp_prev_target;
 static int32_t csp_prev_cycle;
 static uint8_t csp_seeded;
 
@@ -121,6 +123,94 @@ static float inv_gear(void)
 {
     float g = GR;
     return (g > 0.0f) ? (1.0f / g) : 1.0f;
+}
+
+static double pos_units_d(void)
+{
+    float u = CANOPEN_POS_UNITS;
+    if (!(u > 0.0f)) { u = CIA402_UNIT_FALLBACK; }
+    return (double)u;
+}
+
+static double pos_gr_d(void)
+{
+    float g = GR;
+    return (g > 0.0f) ? (double)g : 1.0;
+}
+
+static int64_t user_to_counts64(int64_t user)
+{
+    return pl_user_to_counts(user, pos_gr_d(), pos_units_d(), ENC_CPR);
+}
+
+static int32_t sat_i32(int64_t v)
+{
+    if (v > 2147483520LL) { return 2147483520; }
+    if (v < -2147483520LL) { return -2147483520; }
+    return (int32_t)v;
+}
+
+static int32_t counts_to_user_i32(int64_t counts)
+{
+    return sat_i32(pl_counts_to_user_round(counts, pos_gr_d(), pos_units_d(), ENC_CPR));
+}
+
+static double counts_to_out_rad_d(int64_t counts)
+{
+    return pl_counts_to_out_rad_d(counts, ENC_CPR, 1.0 / pos_gr_d());
+}
+
+/* Effective software limits in motor counts (config P_MIN/P_MAX + 0x607D).
+ * Returns 1 when at least one limit set is active, 0 = unrestricted. */
+static int pos_limits_counts(int64_t *lo, int64_t *hi)
+{
+    int active = 0;
+    *lo = INT64_MIN;
+    *hi = INT64_MAX;
+    if (P_MAX > P_MIN) {
+        double scale = pos_gr_d() * (double)ENC_CPR / POS_D_TWO_PI;
+        *lo = pl_round_i64((double)P_MIN * scale);
+        *hi = pl_round_i64((double)P_MAX * scale);
+        active = 1;
+    }
+    int32_t od_min = OD_RAM.x607D_min_position_limit.min_position_limit;
+    int32_t od_max = OD_RAM.x607D_min_position_limit.max_position_limit;
+    if (od_max > od_min) {
+        int64_t l = user_to_counts64((int64_t)od_min);
+        int64_t h = user_to_counts64((int64_t)od_max);
+        if (!active) {
+            *lo = l;
+            *hi = h;
+            active = 1;
+        } else {
+            if (l > *lo) { *lo = l; }
+            if (h < *hi) { *hi = h; }
+        }
+    }
+    if (active && (*lo > *hi)) { active = 0; }   /* inconsistent limits -> off */
+    return active;
+}
+
+/* Snapshot the 64-bit position state that the PWM ISR may update while this
+ * main-loop state machine runs. */
+static int64_t snapshot_pos_counts(void)
+{
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    int64_t counts = comm_encoder.count_multi;
+    __set_PRIMASK(primask);
+    return counts;
+}
+
+static int64_t snapshot_target_counts(uint8_t *exact)
+{
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    int64_t counts = controller.p_target_counts;
+    uint8_t ex = controller.p_target_from_counts;
+    __set_PRIMASK(primask);
+    if (exact) { *exact = ex; }
+    return counts;
 }
 
 static float user_to_rad(int32_t user)
@@ -212,25 +302,6 @@ static float velocity_limit_from_od(void)
     return lim;
 }
 
-/* Software limits: the tighter of config.p_min/p_max and 0x607D. */
-static void pos_limits(float *lo, float *hi)
-{
-    *lo = P_MIN;
-    *hi = P_MAX;
-    int32_t od_min = OD_RAM.x607D_min_position_limit.min_position_limit;
-    int32_t od_max = OD_RAM.x607D_min_position_limit.max_position_limit;
-    if (od_max > od_min) {
-        float l = user_to_rad(od_min);
-        float h = user_to_rad(od_max);
-        if (l > *lo) {
-            *lo = l;
-        }
-        if (h < *hi) {
-            *hi = h;
-        }
-    }
-}
-
 /* --------------------------------------------------------- fault mapping */
 
 static uint16_t error_code_from_fault(uint32_t fault)
@@ -263,6 +334,9 @@ static uint16_t error_code_from_fault(uint32_t fault)
 
 static void begin_stop(ciastate_t next, float decel_rad_s2, uint8_t immediate)
 {
+    /* Leaving position mode: the exact target counts belong to the mode that
+     * just ended and must not keep driving x6062 while ramping down. */
+    controller.p_target_from_counts = 0;
     if (immediate || !(decel_rad_s2 > 0.0f)) {
         request_fsm_state(&state, MENU_MODE);
         cstate = next;
@@ -297,40 +371,43 @@ static uint8_t mode_is_supported(int8_t mode)
            || (mode == MODE_CSV) || (mode == MODE_CST);
 }
 
-static void update_csp_feedforward(float target, uint32_t elapsed_cycles, float v_lim)
+static void update_csp_feedforward(int64_t target, uint32_t elapsed_cycles, float v_lim)
 {
     if (!csp_seeded) {
         csp_prev_target = target;
         csp_prev_cycle = controller.loop_count;
         csp_seeded = 1;
         controller.pos_ff = 0.0f;
-        controller.pos_ff_last = target;
+        controller.pos_ff_last = (float)counts_to_out_rad_d(target);
+        controller.pos_ff_cycle = controller.loop_count;
         return;
     }
 
     float dt = (float)elapsed_cycles * DT;
     float v_ff = 0.0f;
     if ((elapsed_cycles != 0u) && (dt < 0.05f)) {
-        v_ff = (target - csp_prev_target) / dt;
+        int64_t dcounts = target - csp_prev_target;
+        double rad = pl_delta_counts_to_rad_d(dcounts, ENC_CPR) / pos_gr_d();
+        v_ff = (float)(rad / (double)dt);
     }
     v_ff = fmaxf(fminf(v_ff, v_lim), -v_lim);
     controller.pos_ff = v_ff;
-    controller.pos_ff_last = target;
+    controller.pos_ff_last = (float)counts_to_out_rad_d(target);
     controller.pos_ff_cycle = controller.loop_count;
     csp_prev_target = target;
     csp_prev_cycle = controller.loop_count;
 }
 
 /* Accept a new profile-position set-point on the rising edge of bit 4. */
-static void pp_take_setpoint(uint16_t cw, float pos_out)
+static void pp_take_setpoint(uint16_t cw, int64_t pos_counts)
 {
     uint8_t bit4 = (cw & CIA402_CW_PP_SETPOINT) ? 1u : 0u;
     if (bit4 && !pp_prev_bit4) {
-        float target = user_to_rad(OD_RAM.x607A_target_position);
+        int64_t target = user_to_counts64((int64_t)OD_RAM.x607A_target_position);
         if (cw & CIA402_CW_PP_RELATIVE) {
-            target += pos_out;
+            target += pos_counts;
         }
-        pp_target_out = target;
+        pp_target_counts = target;
         pp_ack = 1;
         pp_moving = 1;
         pp_settle_ms = 0;
@@ -341,8 +418,20 @@ static void pp_take_setpoint(uint16_t cw, float pos_out)
     pp_prev_bit4 = bit4;
 }
 
-static void apply_mode(int8_t mode, uint16_t cw, uint8_t halt, float pos_out,
-                       float vel_out)
+static void commit_position_target(int64_t target_counts, uint8_t exact,
+                                   uint8_t set_abs_des, float abs_des)
+{
+    /* Motion runs in the PWM ISR; publish the 64-bit target and its validity
+     * flag together so the control loop can never observe a torn value. */
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    controller.p_target_counts = target_counts;
+    controller.p_target_from_counts = exact;
+    if (set_abs_des) { controller.p_des = abs_des; }
+    __set_PRIMASK(primask);
+}
+
+static void apply_mode(int8_t mode, uint16_t cw, uint8_t halt, int64_t pos_counts)
 {
     float i_lim = current_limit_from_od();
     float v_lim = velocity_limit_from_od();
@@ -353,6 +442,7 @@ static void apply_mode(int8_t mode, uint16_t cw, uint8_t halt, float pos_out,
         controller.pos_trap.planned = 0;
         controller.pos_trap.t = 0.0f;
         controller.pos_filter.seeded = 0;
+        controller.pos_scurve.planned = 0;
         csp_seeded = 0;
         pp_ack = 0;
         pp_moving = 0;
@@ -363,22 +453,28 @@ static void apply_mode(int8_t mode, uint16_t cw, uint8_t halt, float pos_out,
     controller.i_cmd_max = i_lim;
     controller.v_limit = v_lim;
 
-    float pos_offset = user_to_rad(OD_RAM.x60B0_position_offset);
     float vel_offset = user_to_rad(OD_RAM.x60B1_velocity_offset);
     float tau_offset = torque_from_permille(OD_RAM.x60B2_torque_offset);
+
+    int64_t target_counts = 0;
+    uint8_t target_exact = 0;
+    uint8_t set_abs_des = 0;
+    float abs_des = 0.0f;
 
     switch (mode) {
     case MODE_CSP: {
         controller.ctrl_mode = CTRL_POSITION;
         controller.input_mode_override = INPUT_MODE_PASSTHROUGH;
-        float lo, hi;
-        pos_limits(&lo, &hi);
-        float target = user_to_rad(OD_RAM.x607A_target_position) + pos_offset;
-        target = ml_pos_cmd_clamp(target, pos_out, lo, hi);
+        int64_t target_user = (int64_t)OD_RAM.x607A_target_position
+                            + (int64_t)OD_RAM.x60B0_position_offset;
+        int64_t target = user_to_counts64(target_user);
+        int64_t lo, hi;
+        int lim = pos_limits_counts(&lo, &hi);
+        target = pl_pos_clamp_counts(target, pos_counts, lo, hi, lim);
         if (halt) {
             /* Halt in CSP: hold the measured position without a feedforward -
              * pos_out would otherwise feed the measured velocity back in. */
-            target = pos_out;
+            target = pos_counts;
             controller.pos_ff = 0.0f;
             csp_seeded = 0;
         } else {
@@ -386,7 +482,10 @@ static void apply_mode(int8_t mode, uint16_t cw, uint8_t halt, float pos_out,
                                    (uint32_t)controller.loop_count - (uint32_t)csp_prev_cycle,
                                    v_lim);
         }
-        controller.p_des = target;
+        target_counts = target;
+        target_exact = 1;
+        set_abs_des = 1;
+        abs_des = (float)counts_to_out_rad_d(target);
         break;
     }
     case MODE_CSV: {
@@ -407,13 +506,14 @@ static void apply_mode(int8_t mode, uint16_t cw, uint8_t halt, float pos_out,
         controller.input_mode_override = INPUT_MODE_USE_CONFIG;
         controller.kp = 0.0f;
         controller.kd = 0.0f;
-        controller.p_des = pos_out;
         controller.v_des = 0.0f;
         float t = torque_from_permille(OD_RAM.x6071_target_torque) + tau_offset;
         if (halt) {
             t = 0.0f;
         }
         controller.t_ff = t;
+        set_abs_des = 1;
+        abs_des = (float)counts_to_out_rad_d(pos_counts);
         break;
     }
     case MODE_PV: {
@@ -434,23 +534,42 @@ static void apply_mode(int8_t mode, uint16_t cw, uint8_t halt, float pos_out,
         controller.pp_accel_limit = decel_from_od(OD_RAM.x6083_profile_acceleration);
         controller.pp_decel_limit = decel_from_od(OD_RAM.x6084_profile_deceleration);
 
-        pp_take_setpoint(cw, pos_out);
-        float lo, hi;
-        pos_limits(&lo, &hi);
-        float target = pp_ack ? pp_target_out : pos_out;
-        controller.p_des = ml_pos_cmd_clamp(target, pos_out, lo, hi);
+        pp_take_setpoint(cw, pos_counts);
+        int64_t lo, hi;
+        int lim = pos_limits_counts(&lo, &hi);
+        int64_t raw = pp_ack ? pp_target_counts : pos_counts;
+        target_counts = pl_pos_clamp_counts(raw, pos_counts, lo, hi, lim);
+        target_exact = 1;
+        set_abs_des = 1;
+        abs_des = (float)counts_to_out_rad_d(target_counts);
         break;
     }
     default:
         break;
     }
 
-    (void)vel_out;
+    commit_position_target(target_counts, target_exact, set_abs_des, abs_des);
 }
 
 /* ----------------------------------------------------------- status word */
 
-static uint16_t operational_bits(int8_t mode, uint8_t halt, float pos_out, float vel_out)
+static int position_within_window(int64_t pos_counts, int32_t window_user)
+{
+    uint8_t exact = 0;
+    int64_t target = snapshot_target_counts(&exact);
+    if (!exact) {
+        float win = user_to_rad(window_user);
+        float pos_out = (float)counts_to_out_rad_d(pos_counts);
+        return fabsf(controller.p_des - pos_out) <= win;
+    }
+    int64_t win = user_to_counts64((int64_t)window_user);
+    if (win < 0) { win = -win; }
+    int64_t d = target - pos_counts;
+    if (d < 0) { d = -d; }
+    return (d <= win);
+}
+
+static uint16_t operational_bits(int8_t mode, uint8_t halt, int64_t pos_counts, float vel_out)
 {
     uint16_t bits = 0;
 
@@ -471,8 +590,8 @@ static uint16_t operational_bits(int8_t mode, uint8_t halt, float pos_out, float
                 vel_in_window_ms = 0u;
             }
         } else if (mode == MODE_CSP) {
-            float window = user_to_rad((int32_t)OD_RAM.x6067_position_window);
-            if (fabsf(controller.p_des - pos_out) <= window) {
+            if (position_within_window(pos_counts,
+                                       (int32_t)OD_RAM.x6067_position_window)) {
                 bits |= CIA402_SW_TARGET_REACHED;
             }
         }
@@ -499,9 +618,9 @@ static uint16_t operational_bits(int8_t mode, uint8_t halt, float pos_out, float
             bits |= CIA402_SW_SETPOINT_ACK;
         }
         {
-            float window = user_to_rad((int32_t)OD_RAM.x6067_position_window);
             uint16_t settle = OD_RAM.x6068_position_window_time;
-            if (fabsf(controller.p_des - pos_out) <= window) {
+            if (position_within_window(pos_counts,
+                                       (int32_t)OD_RAM.x6067_position_window)) {
                 pp_settle_ms = (uint16_t)(pp_settle_ms + rt_dt_ms);
                 if (pp_settle_ms >= ((settle > 0u) ? settle : 1u)) {
                     bits |= CIA402_SW_TARGET_REACHED;
@@ -540,7 +659,7 @@ static uint16_t build_statusword(void)
 
 /* ------------------------------------------------------------ publishing */
 
-static void publish_values(float pos_out, float vel_out)
+static void publish_values(int64_t pos_counts, float vel_out)
 {
     const float torque_out = controller.i_q_filt * controller.kt_eff * GR;
     const float rated_i = (I_MAX > 0.0f) ? I_MAX : 1.0f;
@@ -550,9 +669,20 @@ static void publish_values(float pos_out, float vel_out)
      * writer makes the register flip between the two values.  Drive faults are
      * reported through canopen_emcy_report() and mirrored in 0x603F. */
 
-    OD_RAM.x6064_position_actual_value = rad_to_user(pos_out);
-    OD_RAM.x6062_position_demand_value = rad_to_user(controller.p_des);
-    OD_RAM.x60F4_following_error_actual_value = rad_to_user(controller.p_des - pos_out);
+    uint8_t exact = 0;
+    int64_t target_counts = snapshot_target_counts(&exact);
+    OD_RAM.x6064_position_actual_value = counts_to_user_i32(pos_counts);
+    if (exact) {
+        OD_RAM.x6062_position_demand_value = counts_to_user_i32(target_counts);
+        OD_RAM.x60F4_following_error_actual_value =
+            counts_to_user_i32(target_counts - pos_counts);
+    } else {
+        /* 速度/力矩模式下位置设定值没有精确计数目标，保持旧的 rad 路径。 */
+        const float pos_out = (float)counts_to_out_rad_d(pos_counts);
+        OD_RAM.x6062_position_demand_value = rad_to_user(controller.p_des);
+        OD_RAM.x60F4_following_error_actual_value =
+            rad_to_user(controller.p_des - pos_out);
+    }
     OD_RAM.x606C_velocity_actual_value = rad_to_user(vel_out);
     OD_RAM.x606B_velocity_demand_value = rad_to_user(controller.v_setpoint);
 
@@ -569,7 +699,7 @@ static void publish_values(float pos_out, float vel_out)
 
 /* ------------------------------------------------------------ state machine */
 
-static void handle_fault(uint16_t cw, float pos_out, float vel_out)
+static void handle_fault(uint16_t cw, float vel_out)
 {
     /* A reset was requested: wait until the FSM has actually left FAULT_MODE
      * (that is what clears controller.fault), then report Switch On Disabled. */
@@ -610,7 +740,6 @@ static void handle_fault(uint16_t cw, float pos_out, float vel_out)
         request_fsm_state(&state, MENU_MODE);
         reset_pending = 1u;
     }
-    (void)pos_out;
     (void)vel_out;
 }
 
@@ -677,7 +806,7 @@ static void enter_operation_enabled(uint16_t cw)
     cstate = ST_OPERATION_ENABLED;
 }
 
-static void state_machine(uint16_t cw, float pos_out, float vel_out)
+static void state_machine(uint16_t cw, int64_t pos_counts, float vel_out)
 {
     const cia402_cmd_t cmd = cia402_decode_cw(cw);
     const uint8_t halt = (cw & CW_HALT) ? 1u : 0u;
@@ -733,7 +862,7 @@ static void state_machine(uint16_t cw, float pos_out, float vel_out)
 
         if (halt) {
             /* Halt option 1: hold with zero velocity, stay enabled. */
-            apply_mode(mode, cw, 1u, pos_out, vel_out);
+            apply_mode(mode, cw, 1u, pos_counts);
             return;
         }
     }
@@ -743,7 +872,7 @@ static void state_machine(uint16_t cw, float pos_out, float vel_out)
         /* No transition. While enabled the active mode keeps tracking its
          * targets; every other state stays passive. */
         if (cstate == ST_OPERATION_ENABLED) {
-            apply_mode(OD_RAM.x6060_modes_of_operation, cw, 0u, pos_out, vel_out);
+            apply_mode(OD_RAM.x6060_modes_of_operation, cw, 0u, pos_counts);
         }
         return;
     }
@@ -835,7 +964,7 @@ void cia402_init(void)
 void cia402_rt(void)
 {
     const float inv_g = inv_gear();
-    const float pos_out = comm_encoder.angle_multiturn * inv_g;
+    const int64_t pos_counts = snapshot_pos_counts();
     const float vel_out = comm_encoder.velocity * inv_g;
     const uint16_t cw = OD_RAM.x6040_controlword;
 
@@ -846,21 +975,21 @@ void cia402_rt(void)
     update_unit_scale();
 
     if (controller.fault != 0u) {
-        handle_fault(cw, pos_out, vel_out);
+        handle_fault(cw, vel_out);
     } else if ((cstate == ST_FAULT) || (cstate == ST_FAULT_REACTION)) {
         handle_cia_fault(cw);
     } else {
-        state_machine(cw, pos_out, vel_out);
+        state_machine(cw, pos_counts, vel_out);
     }
     cw_prev = cw;
 
-    publish_values(pos_out, vel_out);
+    publish_values(pos_counts, vel_out);
 
     uint16_t sw = build_statusword();
     if (cstate == ST_OPERATION_ENABLED) {
         int8_t mode = OD_RAM.x6060_modes_of_operation;
         uint8_t halt = (OD_RAM.x6040_controlword & CW_HALT) ? 1u : 0u;
-        sw |= operational_bits(mode, halt, pos_out, vel_out);
+        sw |= operational_bits(mode, halt, pos_counts, vel_out);
         OD_RAM.x6061_modes_of_operation_display = mode;
     } else {
         /* Masters read 0x6061 back to confirm the mode was accepted. */

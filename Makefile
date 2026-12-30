@@ -219,6 +219,7 @@ HOSTTEST_STALL = $(BUILD_DIR)/test_stall_law
 HOSTTEST_OL = $(BUILD_DIR)/test_overload_law
 HOSTTEST_CANOPEN = $(BUILD_DIR)/test_canopen
 HOSTTEST_CIA402 = $(BUILD_DIR)/test_cia402
+HOSTTEST_POS = $(BUILD_DIR)/test_position_law
 
 hosttest: $(BUILD_DIR)
 	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_prefs_codec.c Core/Src/prefs_codec.c -lm -o $(HOSTTEST)
@@ -251,6 +252,8 @@ hosttest: $(BUILD_DIR)
 	./$(HOSTTEST_CANOPEN)
 	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_cia402.c -o $(HOSTTEST_CIA402)
 	./$(HOSTTEST_CIA402)
+	$(HOSTCC) -std=gnu11 -O1 -Wall -Wextra -ICore/Inc tools/test_position_law.c -lm -o $(HOSTTEST_POS)
+	./$(HOSTTEST_POS)
 
 # 上位机侧的 CAN 传输（rmc 包）：用 python-can 的 virtual 总线模拟设备，
 # 不需要硬件/适配器，但要 `pip install python-can`（所以不并进 hosttest）。
