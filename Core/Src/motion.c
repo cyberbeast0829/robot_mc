@@ -236,8 +236,8 @@ static void motion_seed(ControllerStruct *controller, const EncoderStruct *encod
 	controller->pos_ff_last = controller->p_des;
 	controller->pos_ff_cycle = controller->loop_count;
 
-	/* 输入整形状态：POS_FILTER 从实测位置起步；TRAP_TRAJ 下一拍会从
-	 * (当前设定点, 0) 重新规划（planned = 0 就是"还没规划"的标志） */
+	/* 输入整形状态：POS_FILTER / TRAP_TRAJ / S 曲线下一拍都从实测位置、
+	 * 零速度重新起步（planned/seeded = 0 就是"还没规划"的标志） */
 	controller->pos_filter.seeded = 0;
 	controller->pos_trap.planned = 0;
 	controller->pos_trap.t = 0.0f;
@@ -594,6 +594,9 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 				float p_track = p_des;
 				float v_ff = controller->pos_ff;
 				if (in_mode == INPUT_MODE_TRAP_TRAJ) {
+					if (!controller->pos_trap.planned) {
+						ml_trap_reset(&controller->pos_trap, p_meas, 0.0f);
+					}
 					/* 轨迹用自己的一组限值：只配了 trap_* 就完全不碰通用的 v_max /
 					 * accel_limit，可以"轨迹慢速爬 + 手动高速点动"共存。
 					 * 三项都默认 0 ⇒ 退回通用值，行为与改动前一致。
