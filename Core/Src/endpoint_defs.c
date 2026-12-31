@@ -56,7 +56,7 @@ const char endpoint_json[] =
 "name\":\"action.measure_inertia\",\"id\":154,\"type\":\"function\",\"access\":\"w\",\"inputs\":[],\"outputs\":[]},{\"name\":\"action.tune_gains\",\"id\":161,\"type\":\"function\",\"access\":\"w\",\"inputs\":[],\"outputs\":[]},{\"name\":\"action.cogging_calibrate\",\"id\":234,\"type\":\"function\",\"access\":\"w\",\"inputs\":[],\"outputs\":[]},{\"name\":\"action.cogging_reset\",\"id\":235,\"type\":\"function\",\"access\":\"w\",\"inputs\":[],\"outputs\":[]},{\"name\":\"action.scope_start\",\"id\":249,\"type\":\"function\",\"access\":\"w\",\"inputs\":[],\"outputs\":[]},{\"name\":\"action.scope_stop\",\"id\":250,\"type\":\"function\",\"access\":\"w\",\"inputs\":[],\"outputs\":[]},{\"name\":\"action.scope_dump\",\"id\":251,\"type\":\"function\",\"access\":\"w\",\"inputs\":[],\"outputs\":[]},{\"name\":\"scope.wave\",\"id\":244,\"type\":\"uint8\",\"access\":\"rw\",\"min\":0,\"max\":3},{\"name\":\"scope.axis\",\"id\":245,\"type\":\"uint8\",\"access"
 "\":\"rw\",\"min\":0,\"max\":1},{\"name\":\"scope.amp\",\"id\":246,\"type\":\"float\",\"access\":\"rw\",\"unit\":\"A\",\"min\":0.0,\"max\":5.0},{\"name\":\"scope.bias\",\"id\":247,\"type\":\"float\",\"access\":\"rw\",\"unit\":\"A\",\"min\":-5.0,\"max\":5.0},{\"name\":\"scope.freq\",\"id\":248,\"type\":\"float\",\"access\":\"rw\",\"unit\":\"Hz\",\"min\":1.0,\"max\":5000.0},{\"name\":\"scope.decim\",\"id\":286,\"type\":\"int32\",\"access\":\"rw\",\"min\":1,\"max\":400}]";
 const uint16_t endpoint_json_len = sizeof(endpoint_json) - 1;
-const uint16_t endpoint_json_crc = 0xE883;
+const uint16_t endpoint_json_crc = 0x990F;
 
 ep_status_t endpoint_handler(uint16_t id, ep_op_t op, ep_cbuf_t *in, ep_buf_t *out){
 	switch(id){

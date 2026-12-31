@@ -958,9 +958,9 @@
       "min": 1,
       "max": 400,
       "require": "!controller.gate_drive_enabled",
-      "brief": "齿轮式双编：转子（主编码器）侧齿轮齿数 T1。量程 = ±T2/(2|T1-T2|) 转子圈（30/27 给 ±4.5），所以要接近但不等；成比例齿数（10/9 = 20/18 = 30/27）行为相同",
+      "brief": "齿轮式双编：转子（主编码器）侧齿轮齿数 T1。量程 = ±T2/(2|T1-T2|) 转子圈（本机 40/41 给 ±20.5），所以要接近但不等；成比例齿数（10/9 = 20/18 = 30/27）行为相同",
       "persist": true,
-      "default": 30
+      "default": 40
     },
     {
       "name": "config.gear_teeth_sec",
@@ -970,9 +970,9 @@
       "min": 1,
       "max": 400,
       "require": "!controller.gate_drive_enabled",
-      "brief": "齿轮式双编：副编码器（输出轴侧）齿轮齿数 T2。断电期间转子移动超过 ±T2/(2|T1-T2|) 圈就会差整整一个相位周期 T2/|T1-T2|",
+      "brief": "齿轮式双编：副编码器（输出轴侧）齿轮齿数 T2。断电期间转子移动超过 ±T2/(2|T1-T2|) 圈就会差整整一个相位周期 T2/|T1-T2|；本机 40/41 的无歧义窗口为 ±20.5 转子圈",
       "persist": true,
-      "default": 27
+      "default": 41
     },
     {
       "name": "config.gear_sec_reversed",

@@ -27,6 +27,7 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.kp_max` | 12 | float | rw |  | ≥ 0.0 | 500.0 | 是 | 位置增益上限 |
 | `config.kd_max` | 13 | float | rw |  | ≥ 0.0 | 5.0 | 是 | 速度增益上限 |
 | `config.pos_gain` | 136 | float | rw | (rad/s)/rad | 0.0 .. 1000.0 | 15.0 | 是 | CSP 位置环 P 增益（输出轴）。位置误差 × 该值 = 速度指令；0 表示位置环只剩帧间前馈（要完全关闭请把 pos_ff_gain 也设 0）。默认 15（ω_c/30；2026-12-17 台架 CBA04、GR 20.25 按 action.tune_gains 得出） |
+| `config.pos_deadband` | 325 | float | rw | rad | 0.0 .. 0.01 | 0.0 | 是 | CSP 到位保持死区（输出轴 rad，0 = 关闭）：当 \|位置误差\| < 该值、且位置前馈和实测速度都接近零时冻结位置环输出；误差超过 2×该值或出现新的位置前馈时恢复跟踪。用于抑制到位后的位置环/速度环极限环，不影响移动中的 CSP 轨迹；默认 0.0005 rad（约 0.029°） |
 | `config.vel_gain` | 137 | float | rw | A/(rad/s) | 0.0 .. 2000.0 | 3.5 | 是 | CSV/CSP 速度环 P 增益（电机端安培 / 输出轴角速度）；0 时速度环只剩积分器（要完全关闭请把 vel_integrator_gain 也设 0）。默认 3.5 按 action.tune_gains（CBA04、GR 20.25、ω_c 450、tune_margin 2.33168）得出；低速 1 RPM 需要比纯惯量公式更硬的环才能压住 stick-slip |
 | `config.vel_integrator_gain` | 138 | float | rw | A/(rad/s)/s | 0.0 .. 200000.0 | 63.0 | 是 | 速度环 I 增益；消掉重力/摩擦下的稳态速度误差（抗饱和：输出限幅时积分按 0.99 衰减）。默认 = vel_gain×18（ω_i ≈ 18 rad/s，再大低速会 stick-slip） |
 | `config.pos_ff_gain` | 139 | float | rw |  | 0.0 .. 2.0 | 1.0 | 是 | CSP 帧间速度前馈系数（指令差分的比例）；1.0 = 全前馈，0 = 关闭 |
@@ -93,8 +94,8 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.mot_temp_lo` | 171 | float | rw | C | 0.0 .. 200.0 | 75.0 | 是 | 电机温度降流起点 |
 | `config.mot_temp_hi` | 172 | float | rw | C | 0.0 .. 200.0 | 95.0 | 是 | 电机温度上限：达到该温度电流上限降为 0，再超过 5 °C 锁存 FAULT_MOT_OT |
 | `config.pre_calibrated` | 173 | bool | rw |  | — | 0 | 是 | 电机/编码器是否已标定：false 时拒绝进入电机模式（action.calibrate 成功后自动置 1，进入标定或恢复默认时清 0；门极使能时不可写） |
-| `config.gear_teeth_first` | 195 | int32 | rw |  | 1 .. 400 | 30 | 是 | 齿轮式双编：转子（主编码器）侧齿轮齿数 T1。量程 = ±T2/(2\|T1-T2\|) 转子圈（30/27 给 ±4.5），所以要接近但不等；成比例齿数（10/9 = 20/18 = 30/27）行为相同 |
-| `config.gear_teeth_sec` | 196 | int32 | rw |  | 1 .. 400 | 27 | 是 | 齿轮式双编：副编码器（输出轴侧）齿轮齿数 T2。断电期间转子移动超过 ±T2/(2\|T1-T2\|) 圈就会差整整一个相位周期 T2/\|T1-T2\| |
+| `config.gear_teeth_first` | 195 | int32 | rw |  | 1 .. 400 | 40 | 是 | 齿轮式双编：转子（主编码器）侧齿轮齿数 T1。量程 = ±T2/(2\|T1-T2\|) 转子圈（本机 40/41 给 ±20.5），所以要接近但不等；成比例齿数（10/9 = 20/18 = 30/27）行为相同 |
+| `config.gear_teeth_sec` | 196 | int32 | rw |  | 1 .. 400 | 41 | 是 | 齿轮式双编：副编码器（输出轴侧）齿轮齿数 T2。断电期间转子移动超过 ±T2/(2\|T1-T2\|) 圈就会差整整一个相位周期 T2/\|T1-T2\|；本机 40/41 的无歧义窗口为 ±20.5 转子圈 |
 | `config.gear_sec_reversed` | 208 | bool | rw |  | — | 1 | 是 | 副编码器读数方向：false = 读数随转子正转增大；true = 随正转变小（副轴外啮合反向 / 磁铁反装），固件解算前先做 SEC_ENC_CPR-raw 镜像。默认 true（副轴外啮合反向）；改这个值后要重新 action.gear_capture |
 | `config.gear_zero_phase` | 198 | float | rw |  | 0.0 .. 1.0 | 0.0 | 是 | 齿轮式双编的相位参考（action.gear_capture 写入，不要手改）：标定时刻两路编码器的韦尼尔相位，上电时据此解出转子第几圈 |
 | `config.gear_zero_count` | 199 | int32 | rw |  | — | 0 | 是 | 齿轮式双编的计数参考（action.gear_capture 写入，不要手改）：标定时刻的多圈计数 turns*CPR + count_wrapped，与 gear_zero_phase 配对使用 |
