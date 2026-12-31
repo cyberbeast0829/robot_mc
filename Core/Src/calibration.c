@@ -306,7 +306,10 @@ void calibrate_encoder(EncoderStruct *encoder, ControllerStruct *controller, Cal
 	// Moving average to filter out cogging ripple
 
 	int window = SAMPLES_PER_PPAIR;
-	int lut_offset = (ENC_CPR-cal->error_arr[0])*N_LUT/ENC_CPR;
+	/* error_arr[0] 是 θ=0 时的 raw 计数，运行时 LUT 按正的 raw>>9 索引，
+	 * 所以表首 bin 应放在 +error_arr[0]；用 ENC_CPR-error_arr[0] 等价于
+	 * 按 -raw 索引，会把整张表旋转 2*error_arr[0]，2× 谐波相位因此偏掉。 */
+	int lut_offset = cal->error_arr[0]*N_LUT/ENC_CPR;
 	for(int i = 0; i<N_LUT; i++){
 			int moving_avg = 0;
 			for(int j = (-window)/2; j<(window)/2; j++){
@@ -726,4 +729,3 @@ void measure_lr(EncoderStruct *encoder, ControllerStruct *controller, CalStruct 
 			break;
 	}
 }
-
