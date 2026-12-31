@@ -944,17 +944,17 @@ rmc get telemetry.ld_lq_diff    # Ld-Lq
 不需要重新回零（原理与约束见 [DEV.md](DEV.md) 的"齿轮式双编"一节）。
 
 前提：两颗磁编都装好（同一 SPI，NSS 分开）、齿轮齿数已知且**接近但不等**
-（量程 = ±T2/(2|T1−T2|) 转子圈；34/33 给 ±16.5 圈，本机的 30/27 只给 ±4.5 圈
-= ±0.5 输出圈（GR = 9））。齿数成比例（10/9 = 20/18 = 30/27）行为相同，填真实
+（量程 = ±T2/(2|T1−T2|) 转子圈；34/33 给 ±16.5 圈，本机的 40/41 给 ±20.5 圈
+= ±0.569 输出圈（GR = 36））。齿数成比例（10/9 = 20/18 = 30/27）行为相同，填真实
 物理齿数即可。
 
 **固件自己会检测**：上电时、以及每次进入标定（`action.calibrate` / 串口 `c`）的开始，
 都会探一次副编码器并打印
 
 ```
-GEAR: second encoder found (raw 12345, teeth 30/27) - reference will be captured at the end
+GEAR: second encoder found (raw 12345, teeth 40/41) - reference will be captured at the end
 GEAR: no second encoder - output position memory stays off
-GEAR: second encoder found, but gear config is invalid (T1=30 T2=27) - memory off
+GEAR: second encoder found, but gear config is invalid (T1=40 T2=41) - memory off
 ```
 
 `telemetry.sec_enc_present` 是同一个结论（只读）。**标定成功收尾时会自动把当前位置
@@ -962,11 +962,11 @@ GEAR: second encoder found, but gear config is invalid (T1=30 T2=27) - memory of
 额外操作。下面的手动步骤只在"单独想重取参考"或"没做标定时"才需要：
 
 ```bash
-# 1) 填齿数与减速比（出厂默认 30/27、GR=9、副轴反向；换电机/换减速机时才要改）
-rmc set config.gear_teeth_first 30
-rmc set config.gear_teeth_sec 27
+# 1) 填齿数与减速比（本机 40/41、GR=36、副轴反向；换电机/换减速机时才要改）
+rmc set config.gear_teeth_first 40
+rmc set config.gear_teeth_sec 41
 rmc set config.gear_sec_reversed true
-rmc set config.gr 9.0
+rmc set config.gr 36.0
 
 # 2) 把"现在这个位置"定为输出轴的绝对参考（不转电机，门极关闭时）
 rmc call action.gear_capture
@@ -985,7 +985,7 @@ rmc call action.save
   （旧固件只重设单圈零点，整圈计数留在原处，读数会停在整圈上），并且会把双编参考
   平移同样的量，所以零点与记忆的位置始终一致。`config.m_zero` 的写入口走同一个
   `ps_set_m_zero()`，直接改它不会破坏双编参考。
-  注意它**不会**重取参考：记忆窗口仍以原参考位姿为中心（窗口 ±4.5 转子圈 = ±0.5
+  注意它**不会**重取参考：记忆窗口仍以原参考位姿为中心（窗口 ±20.5 转子圈 = ±0.569
   输出圈），想让窗口重新以零点为中心，就在轴静止、门极关闭时再跑一次
   `action.gear_capture` + `action.save`。
 - **`action.gear_read`** 只读一次并刷新 `telemetry.sec_enc_raw` /
@@ -996,8 +996,8 @@ rmc call action.save
 - 没做 capture（`config.gear_ref_valid = 0`）时整套功能不参与，行为与旧固件一致。
 - 换了齿轮、动过副编码器的安装位置后要**重新 capture + save**，否则参考不再对应。
 - 断电后如果用手强力把轴推过窗口，上电解出来的位置会差整整一个相位周期
-  （T2/|T1−T2| 转子圈；34/33 = 33 圈、本机 30/27 = 9 圈 = 1 输出圈），不是故障 ——
-  想回到正确位置就把轴挪回窗口内（±T2/(2|T1−T2|) 转子圈 = 本机 ±4.5 圈 = ±0.5 输出圈）
+  （T2/|T1−T2| 转子圈；34/33 = 33 圈、本机 40/41 = 41 圈），不是故障 ——
+  想回到正确位置就把轴挪回窗口内（±T2/(2|T1−T2|) 转子圈 = 本机 ±20.5 圈 = ±0.569 输出圈）
   再上电。
 - **验收/排查**（可选）：`python tools/gear_test.py --port COM7 check|verify|powercycle`
   （需 `pyserial`）。`check` 不动电机，只打印配置、副编在线状态、量程和"解码 vs
