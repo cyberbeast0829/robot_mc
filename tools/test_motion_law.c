@@ -431,6 +431,27 @@ static void test_trap_step(void)
     CHECK(moving == 0);
     CHECK_NEAR(p, 3.0f, 0.0f);
     CHECK_NEAR(v, 0.0f, 0.0f);
+
+    /* 调用方每拍把输出初始化成目标（旧 motion.c 的用法）：轨迹必须从内部
+     * 保存的上一拍输出续接，不能把起点误当成终点而让速度/加速度限值失效 */
+    memset(&tr, 0, sizeof(tr));
+    p = 0.0f; v = 0.0f;
+    ml_trap_reset(&tr, p, v);
+    vmax_seen = 0.0f;
+    moving = 1;
+    steps = 0;
+    while (moving && (steps < 40000)) {
+        float p_out = 2.0f;
+        float v_out = 0.0f;
+        moving = ml_trap_step(&tr, dt, 2.0f, 1.0f, 10.0f, 10.0f, &p_out, &v_out);
+        if (fabsf(v_out) > vmax_seen) { vmax_seen = fabsf(v_out); }
+        p = p_out; v = v_out;
+        steps++;
+    }
+    CHECK_NEAR(p, 2.0f, 1e-5f);
+    CHECK_NEAR(v, 0.0f, 1e-6f);
+    CHECK(vmax_seen > 0.9f && vmax_seen <= 1.0f + 1e-4f);
+    CHECK(steps > 8000 && steps < 9000);
 }
 
 /* ---- S_CURVE：加加速度受限的位置规划 ---- */
