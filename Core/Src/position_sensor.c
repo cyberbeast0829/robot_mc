@@ -131,7 +131,10 @@ int ps_finish_sample(EncoderStruct * encoder, float dt){
 	const int off_1  = encoder->offset_lut[idx];			// lookup table lower entry
 	const int off_2  = encoder->offset_lut[(idx + 1) & 127];	// 128 is a power of two
 	const int off_interp = off_1 + ((off_2 - off_1)*(raw & 511) >> 9);
-	const int count = raw + off_interp;
+	/* 标定存储的是 (raw - count_ref - ezero)，运行时必须减去才能得到
+	 * count_ref（线性化后的计数）；旧代码用加号会把编码器误差放大一倍，
+	 * 同时污染换向角。 */
+	const int count = raw - off_interp;
 	encoder->count = count;
 
 	/* Single-turn count relative to the zero position, wrapped to [0, ENC_CPR):

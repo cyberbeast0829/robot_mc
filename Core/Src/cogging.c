@@ -122,6 +122,8 @@ static void cog_finish(void)
 static void cog_sweep_begin(int direction)
 {
 	cogging_cal.rate = (float)direction * (TWO_PI_F / cogging_cal.gr) / sweep_seconds();
+	/* 本分支的局部坐标系（pos_origin_counts）已把 p_tgt/p_meas 限制在标定起点
+	 * 附近，等价于 CBA02 的 p_ref；直接累加 rate*DT 不会在大绝对位置上被舍入。 */
 	cogging_cal.t_point = 0;
 	cogging_cal.settle_cnt = (uint16_t)COG_SWEEP_SKIP_CYC;	// 先丢一段过渡
 	cogging_cal.state = COG_CAL_SWEEP;
