@@ -292,7 +292,8 @@ typedef struct{
 	float y_accel;			// 加速段结束时的位置
 	float t;				// 规划内时间
 	float goal;				// 上次规划的目标（指令变了就重规划）
-	uint8_t planned;		// 0 = 还没规划过（第一拍要从实测位置起步）
+	float y, yd;			// 上一拍输出的位置 / 速度（重规划必须从它续接）
+	uint8_t planned;		// 0 = 还没规划过（下一拍从 reset 给的起点开始）
 } ml_trap_t;
 
 /* 二阶位置跟踪滤波（ODrive INPUT_MODE_POS_FILTER）的状态 */
@@ -305,6 +306,19 @@ typedef struct{
 static inline float ml_sign_hard(float v)
 {
 	return signbit(v) ? -1.0f : 1.0f;
+}
+
+/* 进入 TRAP_TRAJ / 重新起步时把起点对齐到 (pos, vel)。之后目标变化由
+ * ml_trap_step() 从内部保存的上一拍输出 (y, yd) 续接 —— 调用方不能每拍
+ * 用新的目标值来初始化输出参数，否则状态切换会被误当成"起点=终点"。 */
+static inline void ml_trap_reset(ml_trap_t *tr, float pos, float vel)
+{
+	tr->y = pos;
+	tr->yd = vel;
+	tr->xi = pos;
+	tr->vi = vel;
+	tr->t = 0.0f;
+	tr->planned = 0;
 }
 
 /* 规划一条梯形轨迹。参数非法（vel/accel/decel 非正、输入含 NaN）时返回 0，
@@ -351,6 +365,8 @@ static inline int ml_trap_plan(ml_trap_t *tr, float xf, float xi, float vi,
 	tr->y_accel = xi + vi*tr->ta + 0.5f*tr->ar*tr->ta*tr->ta;
 	tr->t = 0.0f;
 	tr->goal = xf;
+	tr->y = xi;
+	tr->yd = vi;
 	tr->planned = 1;
 	return 1;
 }
@@ -396,12 +412,17 @@ static inline int ml_trap_step(ml_trap_t *tr, float dt, float goal,
                                float vmax, float amax, float dmax,
                                float *pos, float *vel)
 {
+	if (!(goal == goal)) {				/* NaN 目标：保持当前输出 */
+		if (pos) { *pos = tr->y; }
+		if (vel) { *vel = tr->yd; }
+		return 0;
+	}
 	if (!tr->planned || !(goal == tr->goal)) {
-		float xi = pos ? *pos : goal;
-		float vi = vel ? *vel : 0.0f;
-		if (!ml_trap_plan(tr, goal, xi, vi, vmax, amax, dmax)) {
+		if (!ml_trap_plan(tr, goal, tr->y, tr->yd, vmax, amax, dmax)) {
 			/* 参数非法：直接跟随目标，至少不能把关节卡在旧设定值上 */
 			tr->planned = 0;
+			tr->y = goal;
+			tr->yd = 0.0f;
 			if (pos) { *pos = goal; }
 			if (vel) { *vel = 0.0f; }
 			return 0;
@@ -409,12 +430,16 @@ static inline int ml_trap_step(ml_trap_t *tr, float dt, float goal,
 	}
 
 	if (tr->t >= tr->tf) {
+		tr->y = tr->xf;
+		tr->yd = 0.0f;
 		if (pos) { *pos = tr->xf; }
 		if (vel) { *vel = 0.0f; }
 		return 0;
 	}
 
-	ml_trap_eval(tr, tr->t, pos, vel, 0);
+	ml_trap_eval(tr, tr->t, &tr->y, &tr->yd, 0);
+	if (pos) { *pos = tr->y; }
+	if (vel) { *vel = tr->yd; }
 	tr->t += dt;
 	/* 时间冻结在 tf：长时间停在终点时 float32 也不会丢精度 */
 	if (tr->t > tr->tf) { tr->t = tr->tf; }
