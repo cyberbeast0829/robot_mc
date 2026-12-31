@@ -279,7 +279,7 @@
       "unit": "rad/s",
       "brief": "input_mode=5/10（梯形规划 / S 曲线）的巡航速度上限（输出轴），与运行期限速取较小值；0 = 用 config.v_max / 帧内 vel_limit",
       "persist": true,
-      "default": 0.0
+      "default": 50.0
     },
     {
       "name": "config.trap_accel_limit",
@@ -291,7 +291,7 @@
       "unit": "rad/s^2",
       "brief": "input_mode=5/10 的加速度；0 = 用 config.accel_limit",
       "persist": true,
-      "default": 0.0
+      "default": 10.0
     },
     {
       "name": "config.trap_decel_limit",
@@ -303,7 +303,7 @@
       "unit": "rad/s^2",
       "brief": "input_mode=5/10 的减速度；0 = 用 config.decel_limit（再为 0 时用 accel_limit）",
       "persist": true,
-      "default": 0.0
+      "default": 10.0
     },
     {
       "name": "config.trap_jerk_limit",

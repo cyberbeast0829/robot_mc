@@ -34,9 +34,9 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.accel_limit` | 140 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 200.0 | 是 | 速度设定值的**加速**斜率限制（输出轴），input_mode=2 时生效；TRAP_TRAJ（5）优先用自己的 config.trap_accel_limit。0 = 关闭。非零默认值能在指令阶跃时压住电流冲击，对稳态无影响。⚠ 它同时也是 CSP 不过冲的前提：50 时 1 rad 阶跃过冲 4.8%、2 rad 22.9%，200 时降到 0.1% / 1.5%（2026-11-16 台架） |
 | `config.decel_limit` | 181 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 200.0 | 是 | 速度设定值的**减速**斜率限制（输出轴）；0 = 与 accel_limit 相同（不单独限制）。input_mode=2 时生效 |
 | `config.vel_ramp_rate` | 210 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 50.0 | 是 | input_mode=2（速度斜坡）的对称斜率（对应 ODrive 的 controller.config.vel_ramp_rate）：>0 时加速与减速都用它；0 = 沿用 accel_limit / decel_limit |
-| `config.trap_vel_limit` | 211 | float | rw | rad/s | 0.0 .. 200.0 | 0.0 | 是 | input_mode=5/10（梯形规划 / S 曲线）的巡航速度上限（输出轴），与运行期限速取较小值；0 = 用 config.v_max / 帧内 vel_limit |
-| `config.trap_accel_limit` | 212 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 0.0 | 是 | input_mode=5/10 的加速度；0 = 用 config.accel_limit |
-| `config.trap_decel_limit` | 213 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 0.0 | 是 | input_mode=5/10 的减速度；0 = 用 config.decel_limit（再为 0 时用 accel_limit） |
+| `config.trap_vel_limit` | 211 | float | rw | rad/s | 0.0 .. 200.0 | 50.0 | 是 | input_mode=5/10（梯形规划 / S 曲线）的巡航速度上限（输出轴），与运行期限速取较小值；0 = 用 config.v_max / 帧内 vel_limit |
+| `config.trap_accel_limit` | 212 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 10.0 | 是 | input_mode=5/10 的加速度；0 = 用 config.accel_limit |
+| `config.trap_decel_limit` | 213 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 10.0 | 是 | input_mode=5/10 的减速度；0 = 用 config.decel_limit（再为 0 时用 accel_limit） |
 | `config.trap_jerk_limit` | 324 | float | rw | rad/s^3 | 0.0 .. 1000000.0 | 1000.0 | 是 | input_mode=10（S 曲线 / 加加速度受限位置规划）的加加速度上限（输出轴）；0 = 用默认 1000 rad/s³。速度/加减速限值沿用 trap_vel_limit / trap_accel_limit / trap_decel_limit |
 | `config.input_mode` | 182 | int32 | rw |  | 0 .. 10 | 2 | 是 | 输入整形模式（与 ODrive InputMode 编号一致）：0=忽略输入保持、1=直通、2=速度斜率（默认）、3=位置跟踪滤波、5=梯形位置规划、6=转矩斜坡、9=MIT(同直通)、10=S曲线位置规划(加加速度受限)；4/7/8 不支持，按直通处理。它只整形设定值，控制环仍由 command.mode 选择 |
 | `config.input_bw` | 183 | float | rw | 1/s | 1.0 .. 200.0 | 20.0 | 是 | input_mode=3（位置跟踪滤波）的跟踪带宽；离散稳定限制在 4 kHz 位置环上约 45 1/s，超了固件会自动压低增益 |
